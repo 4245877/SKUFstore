@@ -61,6 +61,7 @@ export const en = {
   "catalog.failure.request.hint": "Please try again. If this keeps happening, check back a little later.",
   "catalog.failure.retry": "Try again",
   "catalog.failure.retrying": "Checking the catalog…",
+  "catalog.failure.browseOnTelegram": "Browse products on Telegram",
   "catalog.failure.status.retrying": "Checking whether the catalog can be loaded now.",
   "catalog.failure.status.unavailable": "The catalog is temporarily unavailable. You can try again.",
   "catalog.failure.categoriesUnavailable": "Categories are also unavailable right now. Please try loading the catalog a little later.",

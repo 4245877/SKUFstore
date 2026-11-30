@@ -41,8 +41,22 @@ async function scenario(name, initialMode, { width = 1440, url = '/catalog/', re
   page.setDefaultTimeout(15000);
   let locale = url.startsWith('/en/') ? 'en' : 'uk';
   const labels = {
-    uk: { retry: 'Спробувати ще раз', retrying: 'Перевіряємо каталог…', cause: 'російських атак', server: 'Сервер відповів', rateLimit: 'забагато запитів' },
-    en: { retry: 'Try again', retrying: 'Checking the catalog…', cause: 'Russian attacks', server: 'The server responded', rateLimit: 'Too many requests' },
+    uk: {
+      retry: 'Спробувати ще раз',
+      retrying: 'Перевіряємо каталог…',
+      cause: 'російських атак',
+      server: 'Сервер відповів',
+      rateLimit: 'забагато запитів',
+      telegram: 'Асортимент у Telegram',
+    },
+    en: {
+      retry: 'Try again',
+      retrying: 'Checking the catalog…',
+      cause: 'Russian attacks',
+      server: 'The server responded',
+      rateLimit: 'Too many requests',
+      telegram: 'Browse products on Telegram',
+    },
   };
   const errors = [], calls = [], documents = [];
   let mode = initialMode, releaseRetry;
@@ -100,6 +114,16 @@ async function scenario(name, initialMode, { width = 1440, url = '/catalog/', re
       assert.equal(text.includes(labels[locale].cause), thematic);
       if (mode === 500) assert.ok(text.includes(labels[locale].server));
       if (mode === 429) assert.ok(text.includes(labels[locale].rateLimit));
+
+      const telegramUrl = 'https://t.me/skufnya_shop';
+      if (thematic || mode === 500) {
+        const telegram = panel.getByRole('link', { name: labels[locale].telegram, exact: true });
+        assert.equal(await telegram.getAttribute('href'), telegramUrl);
+        assert.equal(await telegram.getAttribute('target'), '_blank');
+        assert.ok((await telegram.boundingBox()).height >= 44, 'Telegram needs a comfortable touch target');
+      } else {
+        assert.equal(await panel.locator(`a[href="${telegramUrl}"]`).count(), 0);
+      }
 
       const img = panel.locator('img');
       assert.equal(await img.count(), thematic ? 1 : 0, 'Connection artwork belongs only to connection failures');

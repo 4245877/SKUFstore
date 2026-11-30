@@ -6,7 +6,9 @@ import { useId } from 'react';
 import { useI18n } from '../../i18n/client';
 import type { TranslationKey } from '../../i18n/translate';
 import type { CatalogFailureKind } from '../../lib/catalog-errors';
+import { SHOP_TELEGRAM_CHANNEL_URL } from '../../lib/shop-contacts';
 import connectionLostArt from '../../views/_media/catalog-connection-lost.png';
+import { IconTelegram } from '../icons';
 import styles from './CatalogLoadError.module.css';
 
 type CopyKey = Extract<TranslationKey, `catalog.failure.${string}`>;
@@ -89,6 +91,17 @@ export default function CatalogLoadError({ kind, retrying, onRetry }: Props) {
             </svg>
             {t(retrying ? 'catalog.failure.retrying' : 'catalog.failure.retry')}
           </button>
+          {(kind === 'connection' || kind === 'server') && (
+            <a
+              className={styles.telegramLink}
+              href={SHOP_TELEGRAM_CHANNEL_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <IconTelegram size={16} />
+              <span>{t('catalog.failure.browseOnTelegram')}</span>
+            </a>
+          )}
           <ApiAssistance />
           <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
             {t(retrying ? 'catalog.failure.status.retrying' : 'catalog.failure.status.unavailable')}

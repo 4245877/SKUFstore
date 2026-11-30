@@ -61,6 +61,7 @@ export const uk = {
   "catalog.failure.request.hint": "Спробуй ще раз. Якщо це повториться, зазирни трохи пізніше.",
   "catalog.failure.retry": "Спробувати ще раз",
   "catalog.failure.retrying": "Перевіряємо каталог…",
+  "catalog.failure.browseOnTelegram": "Асортимент у Telegram",
   "catalog.failure.status.retrying": "Перевіряємо, чи вже можна завантажити каталог.",
   "catalog.failure.status.unavailable": "Каталог тимчасово недоступний. Можна спробувати ще раз.",
   "catalog.failure.categoriesUnavailable": "Категорії зараз теж недоступні. Спробуй завантажити каталог трохи пізніше.",

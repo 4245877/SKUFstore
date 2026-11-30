@@ -114,6 +114,23 @@
 }
 .spinning { animation: spin 1.2s linear infinite; }
 
+.telegramLink {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--hit-min);
+  margin-top: 4px;
+  color: var(--mauve);
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.telegramLink svg { flex-shrink: 0; }
+
 @media (hover: hover) {
   .retry:hover:not(:disabled) { background: var(--btn-primary-hover-bg); }
 }
@@ -132,6 +149,7 @@
   .eyebrow { justify-content: center; }
   .eyebrow::before { width: 20px; }
   .retry { width: 100%; }
+  .telegramLink { margin-inline: auto; }
 }
 
 @media (max-width: 400px) {
