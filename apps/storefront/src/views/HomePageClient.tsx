@@ -7,7 +7,6 @@ import { SHOP_TELEGRAM_CHANNEL_URL } from '../lib/shop-contacts';
 import { useI18n } from '../i18n/client';
 import type { Translator } from '../i18n/translate';
 import Link from '../i18n/navigation'
-import Image from 'next/image'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import CatalogLoadError from '../components/catalog/CatalogLoadError'
 import { getCatalogFailureKind, type CatalogFailureKind } from '../lib/catalog-errors'
@@ -19,13 +18,11 @@ import {
   type HomeProductItem,
 } from '../lib/api'
 import {
-  IconArrowUpRight,
   IconBow,
   IconBox,
   IconChatHeart,
   IconCrown,
   IconFlower,
-  IconGrid,
   IconLightning,
   IconMailHeart,
   IconShieldCheck,
@@ -33,13 +30,8 @@ import {
   IconTelegram,
   IconTruck,
   IconWand,
-  IconWrench,
 } from '../components/icons'
-import threeDPrintingArt from './_media/three-d-drukarnya.png'
 import s from './Home.module.css'
-
-const THREE_D_PRINTING_URL =
-  'https://4245877.github.io/3D-Drukarnya/?utm_source=skufnya&utm_medium=referral&utm_campaign=3d_drukarnya&utm_content=homepage_promo'
 
 const FEATURES = (t: Translator) => ([
   {
@@ -63,23 +55,6 @@ const FEATURES = (t: Translator) => ([
     text: t('home.weLlHelpYouExploreTheCatalog'),
   },
 ] as const)
-
-const THREE_D_PRINTING_DIRECTIONS = (t: Translator) => ([
-  {
-    icon: IconBox,
-    label: t('home.enclosuresForNasAndElectronics'),
-  },
-  {
-    icon: IconGrid,
-    label: t('home.miniRacksAndRackComponents'),
-  },
-  {
-    icon: IconWrench,
-    label: t('home.mountsAndAdaptersForYourSetup'),
-  },
-] as const)
-
-const THREE_D_PRINTING_MATERIALS = ['PETG', 'PLA', 'ABS'] as const
 
 const CATEGORY_DECOR = [
   { icon: IconSword, color: '#e8d5aa' },
@@ -601,123 +576,6 @@ export default function HomePageClient() {
             {t('home.followOnTelegram')} </Link>
 
           <p className={s.newsletterDisclaimer}>{t('home.noSpamJustStoreNews')}</p>
-        </div>
-      </section>
-
-      <section
-        className={`${s.section} ${s.threeDPrinting}`}
-        aria-labelledby="three-d-printing-title"
-      >
-        <div className={s.threeDPrintingInner}>
-          <div className={s.threeDPrintingContent}>
-            <p className={s.sectionLabel}>{t('home.anotherProjectFromOurTeam')}</p>
-
-            <h2 className={s.threeDPrintingTitle} id="three-d-printing-title">
-              {t('home.lookingForAnEnclosure')}{' '}
-              <span className={s.threeDPrintingTitleTerm}>mini-rack</span> {t('home.orACustomMount')} </h2>
-
-            <p className={s.threeDPrintingText}>
-              {t('home.3dDrukarnyaIsOurTeamSSeparate')} </p>
-
-            <ul className={s.threeDPrintingDirections}>
-              {THREE_D_PRINTING_DIRECTIONS(t).map((direction) => {
-                const DirectionIcon = direction.icon
-
-                return (
-                  <li className={s.threeDPrintingDirection} key={direction.label}>
-                    <span className={s.threeDPrintingDirectionIcon} aria-hidden="true">
-                      <DirectionIcon size={18} strokeWidth={1.5} />
-                    </span>
-                    <span>{direction.label}</span>
-                  </li>
-                )
-              })}
-            </ul>
-
-            <div className={s.threeDPrintingActions}>
-              <a
-                href={THREE_D_PRINTING_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={s.threeDPrintingCta}
-                aria-describedby="three-d-printing-note"
-              >
-                {t('home.visit3dDrukarnya')} <span className={s.threeDPrintingExternalIcon} aria-hidden="true">
-                  <IconArrowUpRight size={16} strokeWidth={1.6} />
-                </span>
-                <span className="sr-only"> {t('home.opensInANewTab')}</span>
-              </a>
-
-              <p className={s.threeDPrintingNote} id="three-d-printing-note">
-                {t('home.browseAndPlaceOrdersOnASeparate')} </p>
-            </div>
-          </div>
-
-          <div className={s.threeDPrintingVisual}>
-            <div className={s.threeDPrintingScene}>
-              <div className={s.threeDPrintingBackdrop} aria-hidden="true">
-                <Image
-                  src={threeDPrintingArt}
-                  alt=""
-                  className={s.threeDPrintingBackdropImage}
-                  sizes="(max-width: 500px) 92vw, (max-width: 900px) 460px, (max-width: 1440px) 46vw, 600px"
-                  loading="lazy"
-                />
-              </div>
-
-              <div className={s.threeDPrintingStage} aria-hidden="true">
-                <span className={s.threeDPrintingHalo} />
-
-                <div className={s.threeDPrintingRack}>
-                  <span className={s.threeDPrintingRackTop} />
-
-                  <p className={s.threeDPrintingRackPlate}>mini-rack</p>
-
-                  <div className={s.threeDPrintingRackUnit}>
-                    <span className={s.threeDPrintingRackLed} />
-                    <span className={s.threeDPrintingRackBays}>
-                      <span className={s.threeDPrintingRackBay} />
-                      <span className={s.threeDPrintingRackBay} />
-                      <span className={s.threeDPrintingRackBay} />
-                    </span>
-                  </div>
-
-                  <div className={s.threeDPrintingRackUnit}>
-                    <span className={s.threeDPrintingRackLed} />
-                    <span className={s.threeDPrintingRackPorts} />
-                  </div>
-
-                  <div className={s.threeDPrintingRackUnit}>
-                    <span className={s.threeDPrintingRackLed} />
-                    <span className={s.threeDPrintingRackVents} />
-                  </div>
-
-                  <span className={s.threeDPrintingRackFoot} />
-                </div>
-              </div>
-            </div>
-
-            <aside
-              className={s.threeDPrintingCard}
-              aria-label={t('home.3dDrukarnyaServicesAndMaterials')}
-            >
-              <p className={s.threeDPrintingCardHead}>
-                <span>{t('home.3dDrukarnya')}</span>
-                <span className={s.threeDPrintingBadge}>FDM</span>
-              </p>
-
-              <p className={s.threeDPrintingCardText}>
-                {t('home.printedToYourDimensionsEvenASingle')} </p>
-
-              <ul className={s.threeDPrintingCardTags}>
-                {THREE_D_PRINTING_MATERIALS.map((material) => (
-                  <li className={s.threeDPrintingTag} key={material}>
-                    {material}
-                  </li>
-                ))}
-              </ul>
-            </aside>
-          </div>
         </div>
       </section>
     </main>

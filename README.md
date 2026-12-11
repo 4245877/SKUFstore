@@ -91,5 +91,22 @@ Deploy Storefront to GitHub Pages → Run workflow → `main`. Перед пуб
 витрина. Для отката Pages используйте revert изменений в `main` и повторную
 проверку экспорта и совместимости API с действующими исправлениями безопасности.
 
+### HTTP-редиректы карточек
+
+Для релиза с HTTP 301 передайте путь к закрытому файлу из команды
+`catalog:clean --redirects` бэкенда в `CATALOG_REDIRECTS_FILE`. Финализация
+сверяет пары ID и slug с фактически собранными страницами. Таблицы nginx
+`.next/catalog-redirects.conf` и `.next/catalog-media-redirects.conf`
+хранятся вне публичного `out`. Обычная сборка GitHub Pages использует
+публичный каталог. Публикацию сменивших адреса карточек согласуйте с
+включением правил на сервере.
+
+Готовый `out` и таблицу карточек раздаёт
+[конфигурация nginx](apps/storefront/scripts/storefront-nginx.conf) на порту
+8080 за действующим TLS-шлюзом. Для исходных адресов фотографий подключите
+сгенерированные точные `location` в HTTPS-блоке API, обслуживающем
+`/uploads/`. На приёмке проверьте HTTP 301 для каждого старого URL,
+HTTP 200 для его цели и передачу query string.
+
 Серверный backend и backup: [SKUFnya/RUNBOOK](../SKUFnya/ops/RUNBOOK.md).
 Главная точка входа: [docs/README.md](docs/README.md).

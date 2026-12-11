@@ -1175,7 +1175,7 @@ export type OrderQuote = {
   total: number;
   shippingPolicy: ShippingPolicy;
   items: Array<{
-    productId: string; variantId: string; title: string; variantName: string; sku: string;
+    productId: string; variantId: string; productSlug?: string; title: string; variantName: string; sku: string;
     imageUrl: string | null; currency: string; unitPrice: number; qty: number; totalPrice: number;
     configurationSnapshot: OrderConfigurationSnapshot;
   }>;

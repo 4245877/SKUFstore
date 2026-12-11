@@ -265,8 +265,9 @@ describe('Product-разметка', () => {
   });
 
   it('предзаказ размечается предзаказом, а не наличием', () => {
+    const availabilityDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const jsonLd = buildProductJsonLd(
-      product({ saleType: 'PREORDER', availabilityDate: '2026-12-01T10:00:00+02:00' }),
+      product({ saleType: 'PREORDER', availabilityDate }),
       resolveImageUrl,
       'uk', colors,
     ) as any;

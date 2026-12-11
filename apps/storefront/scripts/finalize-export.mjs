@@ -3,9 +3,23 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readRedirectManifest, renderNginxImageRedirects, renderNginxProductRedirects } from '../src/lib/catalog-redirects.mjs';
 const root = path.resolve('out');
 if (process.env.DEPLOY_TARGET === 'pages' && fs.existsSync(root)) {
   const snapshot = JSON.parse(fs.readFileSync('.next/cache/skufnya-build/catalog-snapshot.json'));
+  const manifestPath = process.env.CATALOG_REDIRECTS_FILE;
+  const { products: redirects, images } = manifestPath
+    ? readRedirectManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')), snapshot.items)
+    : { products: [], images: [] };
+  for (const { from, to } of redirects) {
+    for (const directory of ['product', 'en/product']) {
+      assert.ok(!fs.existsSync(path.join(root, directory, from, 'index.html')), `Alias has an exported page: ${from}`);
+      assert.ok(fs.existsSync(path.join(root, directory, to, 'index.html')), `Alias target has no exported page: ${to}`);
+    }
+  }
+  const basePath = process.env.USE_BASE_PATH === 'true' ? (process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/+$/, '') : '';
+  fs.writeFileSync('.next/catalog-redirects.conf', renderNginxProductRedirects(redirects, basePath));
+  fs.writeFileSync('.next/catalog-media-redirects.conf', renderNginxImageRedirects(images));
   if (snapshot.count === 0 && snapshot.items.length === 0 && snapshot.emptyConfirmed === true) {
     for (const prefix of ['product', 'en/product']) {
       const directory = path.join(root, prefix, '_skuf-empty-catalog');

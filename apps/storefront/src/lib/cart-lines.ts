@@ -93,7 +93,7 @@ export function applyCartQuote(items: CartItem[], quote: OrderQuote): CartItem[]
         (snapshot.color?.slug ?? undefined) !== item.colorSlug) {
       throw new Error('Конфігурація товару змінилася. Оберіть її знову.');
     }
-    return { ...item, price: priced.unitPrice, currency: priced.currency,
+    return { ...item, slug: priced.productSlug ?? item.slug, price: priced.unitPrice, currency: priced.currency,
       name: priced.title, subtitle: [priced.variantName, configurationLabel(snapshot)].filter(Boolean).join(' · '),
       imageUrl: priced.imageUrl, configurationSnapshot: snapshot };
   });

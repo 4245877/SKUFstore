@@ -71,7 +71,9 @@ describe('cart identity, migration and authoritative amounts', () => {
   });
   it('updates displayed line price, configuration and totals from the server quote', () => {
     const authoritative = quote();
-    const items = applyCartQuote([line()], authoritative);
+    authoritative.items[0].productSlug = 'figure';
+    const items = applyCartQuote([line({ slug: 'previous-figure-url' })], authoritative);
+    assert.equal(items[0].slug, 'figure');
     assert.equal(items[0].price, 1500);
     assert.match(items[0].subtitle!, /Перламутровий/);
     assert.equal(items.reduce((sum, item) => sum + item.price * item.quantity, 0), authoritative.subtotal);
