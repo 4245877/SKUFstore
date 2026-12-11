@@ -1,12 +1,33 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { catalogIdentity, readRedirectManifest, renderNginxImageRedirects, renderNginxProductRedirects, validateProductRedirects } from '../src/lib/catalog-redirects.mjs';
+import { catalogIdentity, productRedirectPages, readRedirectManifest, SITE_ORIGIN, validateProductRedirects } from '../src/lib/catalog-redirects.mjs';
+import { findCatalogSourceTerms } from '../src/lib/catalog-source-terms.mjs';
+import { SITE_URL } from '../src/i18n/metadata.ts';
 
-it('generates case-sensitive routes for both locales and static navigation', () => {
-  const redirects = validateProductRedirects([{ from: 'Old.miku', to: 'hatsune-miku' }], ['hatsune-miku']);
-  const rules = renderNginxProductRedirects(redirects);
-  assert.ok(rules.includes('~^/product/Old\\.miku(?:/|/index\\.html)?$ /product/hatsune-miku/;'));
-  assert.ok(rules.includes('~^/en/product/Old\\.miku/index\\.txt$ /en/product/hatsune-miku/index.txt;'));
+it('writes an instant, canonical redirect page for both locales', () => {
+  const redirects = validateProductRedirects([{ from: 'hatsune-miku-old.v2', to: 'hatsune-miku' }], ['hatsune-miku']);
+  const pages = productRedirectPages(redirects);
+  assert.deepEqual(pages.map(({ locale, file, target }) => ({ locale, file, target })), [
+    { locale: 'uk', file: 'product/hatsune-miku-old.v2/index.html', target: '/product/hatsune-miku/' },
+    { locale: 'en', file: 'en/product/hatsune-miku-old.v2/index.html', target: '/en/product/hatsune-miku/' },
+  ]);
+  const [uk, en] = pages;
+  assert.match(uk.html, /<html lang="uk">/);
+  assert.match(en.html, /<html lang="en">/);
+  assert.ok(en.html.includes('<link rel="canonical" href="https://www.skufnya.com/en/product/hatsune-miku/">'));
+  assert.ok(en.html.includes('<meta http-equiv="refresh" content="0; url=https://www.skufnya.com/en/product/hatsune-miku/">'));
+  assert.ok(en.html.includes('<meta name="robots" content="noindex">'));
+  assert.ok(en.html.includes('location.replace("/en/product/hatsune-miku/"+location.search+location.hash)'));
+  for (const page of pages) assert.doesNotMatch(page.html, /old\.v2|hatsune-miku-old/, 'The historical slug stays out of the page');
+  const [underBasePath] = productRedirectPages(redirects, '/SKUFstore');
+  assert.ok(underBasePath.html.includes('location.replace("/SKUFstore/product/hatsune-miku/"+location.search+location.hash)'));
+  assert.ok(underBasePath.html.includes('<link rel="canonical" href="https://www.skufnya.com/product/hatsune-miku/">'));
+});
+
+it('encodes non-ASCII targets in links and keeps the decoded file path', () => {
+  const [page] = productRedirectPages(validateProductRedirects([{ from: 'стара-фігурка', to: 'фігурка' }], ['фігурка']));
+  assert.equal(page.file, 'product/стара-фігурка/index.html');
+  assert.equal(page.target, `/product/${encodeURIComponent('фігурка')}/`);
 });
 
 it('requires redirects to point directly to canonical exported products', () => {
@@ -15,21 +36,31 @@ it('requires redirects to point directly to canonical exported products', () => 
   assert.throws(() => validateProductRedirects(rows, ['old-figure', 'figure']));
   assert.throws(() => validateProductRedirects(rows, ['unrelated-figure']));
   assert.throws(() => validateProductRedirects([...rows, ...rows], ['figure']));
-  assert.throws(() => validateProductRedirects([{ from: '../other', to: 'figure' }], ['figure']));
+  for (const from of ['../other', 'a/b', '.hidden', '', 'x'.repeat(181)]) {
+    assert.throws(() => validateProductRedirects([{ from, to: 'figure' }], ['figure']), undefined, from);
+  }
 });
 
-it('rejects stale or mismatched private release inputs', () => {
+it('rejects a stale or mismatched private redirect list', () => {
   const products = [{ id: 'stable-id', slug: 'figure' }];
-  const options = { version: 1, catalogIdentity: catalogIdentity(products), products: [], images: [] };
-  assert.deepEqual(readRedirectManifest(options, products), { products: [], images: [] });
-  assert.throws(() => readRedirectManifest(options, [{ id: 'different-id', slug: 'figure' }]));
+  const list = { version: 1, catalogIdentity: catalogIdentity(products), products: [{ from: 'old-figure', to: 'figure' }] };
+  assert.deepEqual(readRedirectManifest(list, products), [{ from: 'old-figure', to: 'figure' }]);
+  assert.throws(() => readRedirectManifest(list, [{ id: 'different-id', slug: 'figure' }]), /different product IDs or slugs/);
+  assert.throws(() => readRedirectManifest({ ...list, version: 2 }, products), /version/);
 });
 
-it('generates direct, local legacy image redirects', () => {
-  const from = 'catalog/large/old-stl.webp';
-  const to = 'catalog/large/photo-001.webp';
-  const result = renderNginxImageRedirects([{ from, to }]);
-  assert.ok(result.includes('return 301 /uploads/catalog/large/photo-001.webp$is_args$args;'));
-  assert.throws(() => renderNginxImageRedirects([{ from, to }, { from: to, to: from }]));
-  assert.throws(() => renderNginxImageRedirects([{ from, to: 'https://elsewhere.test/photo.webp' }]));
+it('uses the published site origin', () => {
+  assert.equal(SITE_ORIGIN, SITE_URL);
+});
+
+it('finds manufacturing-source terms the API rejects, and nothing else', () => {
+  for (const term of [
+    '3D printing', 'for-3d-printing', '3D‑печать', '3Д ПЕЧАТЬ', '3D-друк',
+    'Модель для друку', 'трёхмерная печать', '3D-принтер', '3Д-принт', '3D-Druck', 'impression 3D',
+    'three-dimensional printing', '3D-pringting', 'ready-to-print', 'STL/OBJ', 'FDM',
+  ]) assert.notDeepEqual(findCatalogSourceTerms(term), [], term);
+  for (const term of ['Фігурка зі смоли', 'Фотополімерна смола', 'Resin garage kit', 'CA3D', 'Final Fantasy XV']) {
+    assert.deepEqual(findCatalogSourceTerms(term), [], term);
+  }
+  assert.deepEqual(findCatalogSourceTerms('Hatsune Miku for 3D printing — STL files'), ['3D printing', 'STL']);
 });

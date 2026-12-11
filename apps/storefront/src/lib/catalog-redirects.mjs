@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+/** Same origin as SITE_URL in src/i18n/metadata.ts; test/catalog-redirects.test.ts keeps them equal. */
+export const SITE_ORIGIN = 'https://www.skufnya.com';
+
 function isSlug(value) {
   return typeof value === 'string' && value.length <= 180 && /[\p{L}\p{N}]/u.test(value) &&
-    /^[\p{L}\p{M}\p{N}._~-]+$/u.test(value);
+    /^[\p{L}\p{M}\p{N}._~-]+$/u.test(value) && !value.startsWith('.');
 }
 
 /**
@@ -12,7 +15,7 @@ function isSlug(value) {
  * @returns {{ from: string, to: string }[]}
  */
 export function validateProductRedirects(entries, canonicalSlugs) {
-  assert.ok(Array.isArray(entries), 'Missing product redirects in the private release file');
+  assert.ok(Array.isArray(entries), 'Missing product redirects in the private redirect list');
   const canonical = new Set(canonicalSlugs);
   const sources = new Set();
   return entries.map((entry) => {
@@ -25,49 +28,55 @@ export function validateProductRedirects(entries, canonicalSlugs) {
   }).sort((a, b) => a.from.localeCompare(b.from, 'en'));
 }
 
-export function renderNginxProductRedirects(redirects, basePath = '') {
-  assert.match(basePath, /^(?:\/[a-z0-9_-]+)*$/i, 'Invalid redirect base path');
-  const lines = ['# Generated from the catalogue snapshot used to build this release.'];
-  for (const { from, to } of redirects) {
-    assert.ok(isSlug(from) && isSlug(to), 'Invalid product redirect');
-    const source = from.replaceAll('.', '\\.');
-    for (const prefix of [`${basePath}/product`, `${basePath}/en/product`]) {
-      const oldPath = `${prefix}/${source}`;
-      const target = `${prefix}/${encodeURIComponent(to)}/`;
-      lines.push(`~^${oldPath}(?:/|/index\\.html)?$ ${target};`);
-      lines.push(`~^${oldPath}/index\\.txt$ ${target}index.txt;`);
-    }
-  }
-  return lines.join('\n') + '\n';
-}
-
 export function catalogIdentity(products) {
   const identities = products.map(({ id, slug }) => [id, slug]).sort();
   return createHash('sha256').update(JSON.stringify(identities)).digest('hex');
 }
 
+/** Reads the private list from GET /api/storefront-build/redirects for the catalogue this build rendered. */
 export function readRedirectManifest(manifest, products) {
-  assert.equal(manifest?.version, 1, 'Unsupported private redirect file version');
-  assert.equal(manifest.catalogIdentity, catalogIdentity(products), 'Redirect file and static catalogue have different product IDs or slugs');
-  assert.ok(Array.isArray(manifest.images), 'Missing image redirect list');
-  return {
-    products: validateProductRedirects(manifest.products, products.map(({ slug }) => slug)),
-    images: manifest.images,
-  };
+  assert.equal(manifest?.version, 1, 'Unsupported private redirect list version');
+  assert.equal(manifest.catalogIdentity, catalogIdentity(products), 'Redirect list and static catalogue have different product IDs or slugs');
+  return validateProductRedirects(manifest.products, products.map(({ slug }) => slug));
 }
 
-export function renderNginxImageRedirects(entries) {
-  const imageKey = /^catalog\/(?:thumbs\/|large\/|og\/)?[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpe?g|png|webp|avif)$/i;
-  const sources = new Set();
-  const lines = ['# Include inside the public API server that serves /uploads/.'];
-  for (const { from, to } of entries) {
-    assert.ok(typeof from === 'string' && typeof to === 'string' && imageKey.test(from) && imageKey.test(to),
-      'Image redirect must use local catalogue keys');
-    assert.ok(!sources.has(from) && !entries.some(entry => entry.from === to), 'Duplicate or chained image redirect');
-    sources.add(from);
-    lines.push(`location = /uploads/${from} {`,
-      '    add_header Cache-Control "public, max-age=300";',
-      `    return 301 /uploads/${to}$is_args$args;`, '}');
-  }
-  return lines.join('\n') + '\n';
+const LOCALES = [
+  { locale: 'uk', prefix: '', title: 'Сторінку перенесено | SKUFnya', link: 'Перейти на сторінку товару' },
+  { locale: 'en', prefix: '/en', title: 'Page moved | SKUFnya', link: 'Go to the product page' },
+];
+
+function escapeHtml(value) {
+  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+/**
+ * GitHub Pages cannot answer with HTTP 301, so every historical product URL
+ * gets a static page with an instant meta refresh and a canonical link, which
+ * Google treats as a permanent redirect. The script keeps the query string
+ * and, like Next Link, the optional Pages basePath. The old slug appears only
+ * in the file path, never in the page.
+ */
+export function productRedirectPages(redirects, basePath = '') {
+  return redirects.flatMap(({ from, to }) => LOCALES.map(({ locale, prefix, title, link }) => {
+    const target = `${prefix}/product/${encodeURIComponent(to)}/`;
+    const absolute = escapeHtml(SITE_ORIGIN + target);
+    const html = [
+      '<!DOCTYPE html>',
+      `<html lang="${locale}">`,
+      '<head>',
+      '<meta charset="utf-8">',
+      `<title>${title}</title>`,
+      '<meta name="robots" content="noindex">',
+      `<link rel="canonical" href="${absolute}">`,
+      `<meta http-equiv="refresh" content="0; url=${absolute}">`,
+      `<script>location.replace(${JSON.stringify(basePath + target)}+location.search+location.hash)</script>`,
+      '</head>',
+      '<body>',
+      `<p><a href="${absolute}">${link}</a></p>`,
+      '</body>',
+      '</html>',
+      '',
+    ].join('\n');
+    return { locale, file: `${prefix ? prefix.slice(1) + '/' : ''}product/${from}/index.html`, target, html };
+  }));
 }

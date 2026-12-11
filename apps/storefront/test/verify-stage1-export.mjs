@@ -13,8 +13,12 @@ import { validateCatalogSnapshot } from '../src/lib/snapshot-integrity.ts';
 import { resolveDefaultProductOffer } from '../src/lib/product-offer.ts';
 import { buildMerchantFeed, buildMerchantSourceState } from '../src/lib/merchant-feed.ts';
 import { normalizeCatalogProductDetail } from '../src/lib/api.ts';
+import { findCatalogSourceTerms } from '../src/lib/catalog-source-terms.mjs';
 
 const root = path.resolve(process.env.EXPORT_ROOT || 'out');
+// Written by finalize-export: static redirect pages at historical product URLs.
+const redirectPages = JSON.parse(fs.readFileSync('.next/catalog-redirect-pages.json', 'utf8')).pages;
+const redirectFiles = new Set(redirectPages.map((page) => page.file));
 const snapshot = JSON.parse(fs.readFileSync('.next/cache/skufnya-build/catalog-snapshot.json', 'utf8'));
 assert.deepEqual(validateCatalogSnapshot(snapshot), [], 'Invalid catalog/translation snapshot');
 for (const prefix of ['product', 'en/product']) assert.equal(fs.existsSync(path.join(root, prefix, '_skuf-empty-catalog')), false, 'Internal empty catalog route reached export');
@@ -89,7 +93,8 @@ function seo(html) {
 function exportLocale(relativePath) {
   return /^en(\/|\.html$)/.test(relativePath) ? 'en' : 'uk';
 }
-const files = htmlFiles(root);
+const relativeFile = (file) => path.relative(root, file).split(path.sep).join('/');
+const files = htmlFiles(root).filter((file) => !redirectFiles.has(relativeFile(file)));
 for (const file of files) {
   const relative = path.relative(root, file).split(path.sep).join('/');
   const locale = exportLocale(relative);
@@ -178,6 +183,42 @@ for (const product of snapshot.items) {
   assert.equal(enData.offers?.price, product.isAdult ? undefined : offer?.price);
   assert.equal(enData.offers?.priceCurrency, product.isAdult ? undefined : offer?.currency);
 }
+for (const page of redirectPages) {
+  const html = fs.readFileSync(path.join(root, page.file), 'utf8');
+  const target = SITE_URL + page.target;
+  assert.equal(page.target, buildLocalizedPath({ locale: page.locale, path: `/product/${page.target.split('/').at(-2)}/` }), `Redirect page leaves its locale: ${page.file}`);
+  assert.match(html, new RegExp(`<html lang="${page.locale}">`), `Wrong redirect page language: ${page.file}`);
+  assert.ok(html.includes(`<link rel="canonical" href="${target}">`), `Redirect page must name its target as canonical: ${page.file}`);
+  assert.ok(html.includes(`<meta http-equiv="refresh" content="0; url=${target}">`), `Redirect page must refresh instantly: ${page.file}`);
+  assert.ok(html.includes('<meta name="robots" content="noindex">'), `Redirect page must stay out of the index: ${page.file}`);
+  const targetFile = path.join(root, decodeURIComponent(page.target), 'index.html');
+  assert.ok(fs.existsSync(targetFile) && !redirectFiles.has(relativeFile(targetFile)), `Redirect target is not an exported product page: ${page.file}`);
+  assert.ok(!urls.includes(SITE_URL + '/' + page.file.replace(/index\.html$/, '')), `Redirect page listed in sitemap: ${page.file}`);
+}
+
+// Nothing published may name a manufacturing source: not the interface copy
+// (including strings that only exist in script bundles), not catalogue data,
+// not file names. Redirect page paths keep historical slugs
+// by design; their content is checked like every other file.
+function publishedFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(dir, entry.name);
+    return entry.isDirectory() ? publishedFiles(file) : [file];
+  });
+}
+const published = publishedFiles(root);
+const sourceTerms = [];
+for (const file of published) {
+  const relative = relativeFile(file);
+  if (!redirectFiles.has(relative)) {
+    for (const term of findCatalogSourceTerms(relative)) sourceTerms.push(`${relative} (path): ${term}`);
+  }
+  if (/\.(?:html|txt|xml|json|webmanifest|js|css)$/.test(file)) {
+    for (const term of findCatalogSourceTerms(fs.readFileSync(file, 'utf8'))) sourceTerms.push(`${relative}: ${term}`);
+  }
+}
+assert.deepEqual(sourceTerms, [], 'Published files mention manufacturing sources');
+
 const merchantProducts = snapshot.items.map(normalizeCatalogProductDetail);
 const merchantFeed = buildMerchantFeed(merchantProducts, snapshot.resinColors, imageResolver);
 assert.equal(fs.readFileSync(path.join(root, 'google-merchant.xml'), 'utf8'), merchantFeed.xml, 'Feed differs from the product-page snapshot');
@@ -187,4 +228,4 @@ if (process.env.EXPORT_BASELINE) {
   assert.deepEqual(files.map((f) => path.relative(root, f)), htmlFiles(process.env.EXPORT_BASELINE).map((f) => path.relative(process.env.EXPORT_BASELINE, f)));
   assert.equal(sitemap, fs.readFileSync(path.join(process.env.EXPORT_BASELINE, 'sitemap.xml'), 'utf8'));
 }
-console.log(JSON.stringify({ passed: 1, failed: 0, skipped: 0, products: snapshot.items.length, ukProductPages: snapshot.items.length, enProductRoutes: snapshot.items.length, enIndexableProducts: enReadySlugs.length, nonReadyProducts: snapshot.items.length - enReadySlugs.length, catalogBuildId: snapshot.buildId, ukHtmlPages: files.filter(f => exportLocale(path.relative(root, f).split(path.sep).join('/')) === 'uk').length, enHtmlPages: files.filter(f => exportLocale(path.relative(root, f).split(path.sep).join('/')) === 'en').length, sitemapUrls: urls.length, htmlPages: files.length, locales: [...PUBLISHED_LOCALES], baselineCompared: Boolean(process.env.EXPORT_BASELINE) }));
+console.log(JSON.stringify({ passed: 1, failed: 0, skipped: 0, products: snapshot.items.length, ukProductPages: snapshot.items.length, enProductRoutes: snapshot.items.length, enIndexableProducts: enReadySlugs.length, nonReadyProducts: snapshot.items.length - enReadySlugs.length, catalogBuildId: snapshot.buildId, ukHtmlPages: files.filter(f => exportLocale(path.relative(root, f).split(path.sep).join('/')) === 'uk').length, enHtmlPages: files.filter(f => exportLocale(path.relative(root, f).split(path.sep).join('/')) === 'en').length, sitemapUrls: urls.length, htmlPages: files.length, redirectPages: redirectPages.length, scannedFiles: published.length, locales: [...PUBLISHED_LOCALES], baselineCompared: Boolean(process.env.EXPORT_BASELINE) }));

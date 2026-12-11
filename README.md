@@ -91,22 +91,28 @@ Deploy Storefront to GitHub Pages → Run workflow → `main`. Перед пуб
 витрина. Для отката Pages используйте revert изменений в `main` и повторную
 проверку экспорта и совместимости API с действующими исправлениями безопасности.
 
-### HTTP-редиректы карточек
+### Старые адреса карточек
 
-Для релиза с HTTP 301 передайте путь к закрытому файлу из команды
-`catalog:clean --redirects` бэкенда в `CATALOG_REDIRECTS_FILE`. Финализация
-сверяет пары ID и slug с фактически собранными страницами. Таблицы nginx
-`.next/catalog-redirects.conf` и `.next/catalog-media-redirects.conf`
-хранятся вне публичного `out`. Обычная сборка GitHub Pages использует
-публичный каталог. Публикацию сменивших адреса карточек согласуйте с
-включением правил на сервере.
+GitHub Pages не отдаёт HTTP 301, поэтому для карточек, сменивших slug,
+финализация экспорта создаёт статические страницы мгновенного перехода в обеих
+локалях: `meta refresh` с нулевой задержкой, `canonical` на новый адрес,
+`noindex` и `location.replace` с сохранением query string и hash. В sitemap
+такие страницы не попадают.
 
-Готовый `out` и таблицу карточек раздаёт
-[конфигурация nginx](apps/storefront/scripts/storefront-nginx.conf) на порту
-8080 за действующим TLS-шлюзом. Для исходных адресов фотографий подключите
-сгенерированные точные `location` в HTTPS-блоке API, обслуживающем
-`/uploads/`. На приёмке проверьте HTTP 301 для каждого старого URL,
-HTTP 200 для его цели и передачу query string.
+Список пар закрытый. Workflow получает его из
+`https://api.skufnya.com/api/storefront-build/redirects` по OIDC-токену GitHub
+Actions: API принимает только audience `https://api.skufnya.com`, репозиторий
+`4245877/SKUFstore` и ветку `refs/heads/main`, поэтому секреты не нужны.
+Ответ сохраняется в `RUNNER_TEMP` и передаётся через `CATALOG_REDIRECTS_FILE`.
+Финализация сверяет отпечаток каталога из списка с фактически собранными
+карточками и останавливает сборку при расхождении. Локальная сборка без
+`CATALOG_REDIRECTS_FILE` страниц перехода не создаёт; для проверки передайте
+файл из `catalog:clean --redirects` бэкенда.
+
+Проверка экспорта сверяет каждую страницу перехода и просматривает все
+опубликованные файлы, включая JS и CSS, на упоминания способа изготовления.
+Для исходных адресов фотографий HTTP 301 отдаёт nginx API; правила создаёт
+`catalog:clean --nginx-media` бэкенда.
 
 Серверный backend и backup: [SKUFnya/RUNBOOK](../SKUFnya/ops/RUNBOOK.md).
 Главная точка входа: [docs/README.md](docs/README.md).

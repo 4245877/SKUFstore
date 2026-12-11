@@ -13,6 +13,8 @@ jobs:
     permissions:
       contents: read
       pages: read
+      # Identifies this workflow to the API for the private product redirect list.
+      id-token: write
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -84,6 +86,30 @@ jobs:
             --write-out 'status=%{http_code} total=%{time_total}s size=%{size_download}B\n' \
             "https://api.skufnya.com/api/catalog/products?page=1&limit=100" || true
 
+      # GitHub Pages cannot answer with HTTP 301, so finalize-export writes a
+      # redirect page at every historical product URL. The old slugs are not
+      # public: the API releases them only to this repository's main-branch
+      # workflow, identified by a short-lived GitHub OIDC token. Fail closed so
+      # a build never drops the historical URLs.
+      - name: Fetch private product redirects
+        env:
+          REDIRECTS_AUDIENCE: https://api.skufnya.com
+        run: |
+          set -euo pipefail
+          token=$(curl --fail --silent --show-error --get \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$REDIRECTS_AUDIENCE" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r '.value')
+          echo "::add-mask::$token"
+          umask 077
+          curl --ipv4 --fail --silent --show-error \
+            --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 \
+            -H "Authorization: Bearer $token" \
+            --output "$RUNNER_TEMP/catalog-redirects.json" \
+            "https://api.skufnya.com/api/storefront-build/redirects"
+          node -e 'const m = require(process.argv[1]); if (m.version !== 1 || !Array.isArray(m.products)) process.exit(1); console.log(`historical product slugs: ${m.products.length}`)' "$RUNNER_TEMP/catalog-redirects.json"
+          echo "CATALOG_REDIRECTS_FILE=$RUNNER_TEMP/catalog-redirects.json" >> "$GITHUB_ENV"
+
       - name: Build Storefront
         run: pnpm --filter storefront build
 
@@ -92,18 +118,26 @@ jobs:
       # catches a page lost after rendering — a truncated catalog must never
       # reach Pages, because a silently missing product is a 404 for buyers.
       - name: Verify every published product was exported
+        working-directory: apps/storefront
         run: |
-          SNAPSHOT=apps/storefront/.next/cache/skufnya-build/catalog-snapshot.json
-          EXPECTED=$(node -e "console.log(require('./$SNAPSHOT').items.length)")
-          ACTUAL=$(node -e "const fs=require('fs'); const p='apps/storefront/out/product'; console.log(fs.existsSync(p) ? fs.readdirSync(p,{withFileTypes:true}).filter(x=>x.isDirectory()).length : 0)")
-
-          echo "published products in snapshot: $EXPECTED"
-          echo "exported product pages:         $ACTUAL"
-
-          if [ "$EXPECTED" != "$ACTUAL" ]; then
-            echo "::error::Exported $ACTUAL product pages but the catalog snapshot has $EXPECTED published products."
-            exit 1
-          fi
+          node <<'EOF'
+          const fs = require('fs');
+          const snapshot = require('./.next/cache/skufnya-build/catalog-snapshot.json');
+          // Historical product URLs hold redirect pages, not products.
+          const redirects = new Set(require('./.next/catalog-redirect-pages.json').pages
+            .filter((page) => page.locale === 'uk').map((page) => page.file.split('/')[1]));
+          const exported = fs.existsSync('out/product')
+            ? fs.readdirSync('out/product', { withFileTypes: true })
+              .filter((entry) => entry.isDirectory() && !redirects.has(entry.name)).length
+            : 0;
+          console.log(`published products in snapshot: ${snapshot.items.length}`);
+          console.log(`exported product pages:         ${exported}`);
+          console.log(`historical redirect pages:      ${redirects.size}`);
+          if (exported !== snapshot.items.length) {
+            console.log(`::error::Exported ${exported} product pages but the catalog snapshot has ${snapshot.items.length} published products.`);
+            process.exit(1);
+          }
+          EOF
 
       - name: Verify exported routes and SEO
         working-directory: apps/storefront

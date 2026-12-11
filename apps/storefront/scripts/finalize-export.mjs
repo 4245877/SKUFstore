@@ -3,23 +3,30 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readRedirectManifest, renderNginxImageRedirects, renderNginxProductRedirects } from '../src/lib/catalog-redirects.mjs';
+import { productRedirectPages, readRedirectManifest } from '../src/lib/catalog-redirects.mjs';
 const root = path.resolve('out');
 if (process.env.DEPLOY_TARGET === 'pages' && fs.existsSync(root)) {
   const snapshot = JSON.parse(fs.readFileSync('.next/cache/skufnya-build/catalog-snapshot.json'));
+  // The Pages workflow fetches the private list of historical product slugs;
+  // a local build without CATALOG_REDIRECTS_FILE writes no redirect pages.
   const manifestPath = process.env.CATALOG_REDIRECTS_FILE;
-  const { products: redirects, images } = manifestPath
+  const redirects = manifestPath
     ? readRedirectManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')), snapshot.items)
-    : { products: [], images: [] };
-  for (const { from, to } of redirects) {
-    for (const directory of ['product', 'en/product']) {
-      assert.ok(!fs.existsSync(path.join(root, directory, from, 'index.html')), `Alias has an exported page: ${from}`);
-      assert.ok(fs.existsSync(path.join(root, directory, to, 'index.html')), `Alias target has no exported page: ${to}`);
-    }
-  }
+    : [];
   const basePath = process.env.USE_BASE_PATH === 'true' ? (process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/+$/, '') : '';
-  fs.writeFileSync('.next/catalog-redirects.conf', renderNginxProductRedirects(redirects, basePath));
-  fs.writeFileSync('.next/catalog-media-redirects.conf', renderNginxImageRedirects(images));
+  const pages = productRedirectPages(redirects, basePath);
+  for (const page of pages) {
+    const file = path.join(root, page.file);
+    assert.ok(!fs.existsSync(file), `Redirect page would replace an exported page: ${page.file}`);
+    assert.ok(fs.existsSync(path.join(root, decodeURIComponent(page.target), 'index.html')), `Redirect target has no exported page: ${page.target}`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, page.html);
+  }
+  // Outside `out`: the verifiers need the list, the published artifact does not.
+  fs.writeFileSync('.next/catalog-redirect-pages.json', JSON.stringify({
+    version: 1, pages: pages.map(({ locale, file, target }) => ({ locale, file, target })),
+  }, null, 2) + '\n');
+  if (pages.length) console.log(`[catalog-export] wrote ${pages.length} product redirect pages`);
   if (snapshot.count === 0 && snapshot.items.length === 0 && snapshot.emptyConfirmed === true) {
     for (const prefix of ['product', 'en/product']) {
       const directory = path.join(root, prefix, '_skuf-empty-catalog');
