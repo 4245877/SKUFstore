@@ -25,3 +25,16 @@ apps/storefront/out/
 *.STL
 *.3mf
 *.3MF
+
+# Machine-local agent and credential profiles, keys and tool caches.
+# This repository is public: keep them out even when a tool creates them here.
+.aws/
+.ssh/
+.agents/
+.codex/
+*.pem
+*.key
+*.secret
+__pycache__/
+*.pyc
+*.log
