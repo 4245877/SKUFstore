@@ -13,7 +13,7 @@ import { validateCatalogSnapshot } from '../src/lib/snapshot-integrity.ts';
 import { resolveDefaultProductOffer } from '../src/lib/product-offer.ts';
 import { buildMerchantFeed, buildMerchantSourceState } from '../src/lib/merchant-feed.ts';
 import { normalizeCatalogProductDetail } from '../src/lib/api.ts';
-import { findCatalogSourceTerms } from '../src/lib/catalog-source-terms.mjs';
+import { findCatalogCodeSourceTerms, findCatalogSourceTerms, findCatalogValueSourceTerms } from '../src/lib/catalog-source-terms.mjs';
 
 const root = path.resolve(process.env.EXPORT_ROOT || 'out');
 // Written by finalize-export: static redirect pages at historical product URLs.
@@ -220,6 +220,25 @@ for (const file of published) {
 assert.deepEqual(sourceTerms, [], 'Published files mention manufacturing sources');
 
 const merchantProducts = snapshot.items.map(normalizeCatalogProductDetail);
+
+// Catalogue values are held to the API's full rule, which also finds a file
+// label fused to a code or name (SSTL-…, StudioSTL): every value of the public
+// product model, and codes by the SKU rule. Generated IDs are skipped: their
+// random tail may end in a label's letters.
+function catalogueValues(value, key = '') {
+  if (typeof value === 'string') return /^(?:id|\w+Id)$/.test(key) ? [] : [[key, value]];
+  if (Array.isArray(value)) return value.flatMap((item) => catalogueValues(item, key));
+  return value && typeof value === 'object' ? Object.entries(value).flatMap(([name, item]) => catalogueValues(item, name)) : [];
+}
+const catalogueTerms = [];
+for (const product of merchantProducts) {
+  for (const [key, value] of catalogueValues(product)) {
+    const terms = ['sku', 'mpn', 'manufacturerCode'].includes(key) ? findCatalogCodeSourceTerms(value) : findCatalogValueSourceTerms(value);
+    for (const term of terms) catalogueTerms.push(`${product.slug} ${key}: ${term}`);
+  }
+}
+assert.deepEqual(catalogueTerms, [], 'Catalogue values mention manufacturing sources');
+
 const merchantFeed = buildMerchantFeed(merchantProducts, snapshot.resinColors, imageResolver);
 assert.equal(fs.readFileSync(path.join(root, 'google-merchant.xml'), 'utf8'), merchantFeed.xml, 'Feed differs from the product-page snapshot');
 assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'google-merchant-state.json'), 'utf8')),

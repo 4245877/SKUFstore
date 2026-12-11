@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { catalogIdentity, productRedirectPages, readRedirectManifest, SITE_ORIGIN, validateProductRedirects } from '../src/lib/catalog-redirects.mjs';
-import { findCatalogSourceTerms } from '../src/lib/catalog-source-terms.mjs';
+import { findCatalogCodeSourceTerms, findCatalogSourceTerms, findCatalogValueSourceTerms } from '../src/lib/catalog-source-terms.mjs';
 import { SITE_URL } from '../src/i18n/metadata.ts';
 
 it('writes an instant, canonical redirect page for both locales', () => {
@@ -63,4 +63,16 @@ it('finds manufacturing-source terms the API rejects, and nothing else', () => {
     assert.deepEqual(findCatalogSourceTerms(term), [], term);
   }
   assert.deepEqual(findCatalogSourceTerms('Hatsune Miku for 3D printing — STL files'), ['3D printing', 'STL']);
+});
+
+it('finds file labels fused to a code or name in catalogue values', () => {
+  for (const sku of ['SSTL-FIGURE-01', 'CSTL-FIG-001', 'SPSTL-FIG-002', 'STLBIG-FIGURE', 'FIGURE-GI-SSTL-DEFAULT', 'FIG_C3D_01']) {
+    assert.notDeepEqual(findCatalogCodeSourceTerms(sku), [], sku);
+  }
+  assert.deepEqual(findCatalogCodeSourceTerms('SSTL-FIGURE-01-STD'), ['SSTL']);
+  for (const sku of ['CASTLEVANIA-ALUCARD-001', 'GHOSTLY-01', 'GG-FIGURE-V3']) assert.deepEqual(findCatalogCodeSourceTerms(sku), [], sku);
+  assert.deepEqual(findCatalogValueSourceTerms('Фігурка за даними сторінки StudioSTL.'), ['StudioSTL']);
+  for (const text of ['Фігурка з арки Demon Castle', 'Pikky Prints', 'CA3D']) assert.deepEqual(findCatalogValueSourceTerms(text), [], text);
+  // Whole files also carry random IDs, so the file scan reports whole words only.
+  assert.deepEqual(findCatalogSourceTerms('{"id":"cmpb0li7r002ho829sukdstl"}'), []);
 });
