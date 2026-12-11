@@ -25,7 +25,7 @@ python3 ops/ci/local-ci.py --frontend --ref HEAD --run
 Команда выполняется из корня SKUFnya, выбирает HEAD SKUFstore. Проверяет
 закоммиченный код, синтетический каталог и mocked Google Fonts; artifact
 не предназначен для публикации. Подробности и ресурсные ограничения:
-[локальный CI](../../SKUFnya/ops/ci/README.md).
+[локальный CI](https://github.com/4245877/SKUFnya/blob/main/ops/ci/README.md) (закрытый репозиторий SKUFnya).
 
 Обычная Pages-сборка требует доступности API и Google Fonts:
 
@@ -40,6 +40,10 @@ python3 scripts/validate-merchant-export.py out
 fixture-export его не добавляют. `finalize-export.mjs` вызывается `build`
 автоматически. Проверяются UK/EN маршруты, SEO, согласованность каталога и XML;
 пустой официальный каталог и урезанный/несогласованный snapshot различаются.
+Страницы перехода со старых адресов карточек появляются только при
+`CATALOG_REDIRECTS_FILE`. Проверка экспорта сверяет каждую из них и ищет
+упоминания способа изготовления во всех опубликованных HTML, TXT, XML, JSON,
+webmanifest, JS и CSS.
 
 ## Browser и синтетические интеграционные сценарии
 

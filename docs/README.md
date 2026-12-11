@@ -1,13 +1,15 @@
 # Документация витрины
 
 Актуальная точка входа — [README проекта](../README.md), команды и зависимости
-проверок — [TESTING.md](TESTING.md). Сверено с кодом и workflow 27.11.2026.
-Production API, admin, миграции и backup описаны в
-[SKUFnya/docs](../../SKUFnya/docs/README.md).
+проверок — [TESTING.md](TESTING.md). Сверено с кодом и workflow 27.11.2026,
+старые адреса карточек — 11.12.2026. Production API, admin, миграции и backup
+описаны в [SKUFnya/docs](https://github.com/4245877/SKUFnya/blob/main/docs/README.md).
 
 ## Контракты и реализация
 
 - [STAGE2B_I18N.md](STAGE2B_I18N.md) — редакционные переводы и build snapshot.
+- [Старые адреса карточек](../README.md#старые-адреса-карточек) — страницы
+  перехода на Pages и закрытый список, который сборка получает из API.
 - [CATALOG_AVAILABILITY_DESIGN.md](CATALOG_AVAILABILITY_DESIGN.md) — реализованный
   UK/EN-интерфейс временной недоступности каталога, связанные screenshots.
 - Исходники контрактов: [api.ts](../apps/storefront/src/lib/api.ts),
@@ -33,5 +35,6 @@ stage2, stage2b. Изображения в `src/views/_media` использую
 а screenshots в docs подтверждают прежнюю приёмку; их не удаляли.
 
 Ревизия и общий diff обоих репозиториев:
-[SKUFnya, 04.11.2026](../../SKUFnya/docs/maintenance/2026-11-04/REPORT.md).
-Межрепозиторные ссылки рассчитаны на соседние checkout.
+[SKUFnya, 04.11.2026](https://github.com/4245877/SKUFnya/blob/main/docs/maintenance/2026-11-04/REPORT.md).
+Ссылки на SKUFnya ведут в закрытый репозиторий `4245877/SKUFnya`: для них
+нужен доступ к нему.

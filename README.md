@@ -114,5 +114,6 @@ Actions: API принимает только audience `https://api.skufnya.com`,
 Для исходных адресов фотографий HTTP 301 отдаёт nginx API; правила создаёт
 `catalog:clean --nginx-media` бэкенда.
 
-Серверный backend и backup: [SKUFnya/RUNBOOK](../SKUFnya/ops/RUNBOOK.md).
+Серверный backend и backup: [SKUFnya/RUNBOOK](https://github.com/4245877/SKUFnya/blob/main/ops/RUNBOOK.md)
+(закрытый репозиторий).
 Главная точка входа: [docs/README.md](docs/README.md).
