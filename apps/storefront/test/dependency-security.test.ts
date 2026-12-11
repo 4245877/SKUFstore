@@ -16,8 +16,14 @@ test('parser minimatch bounds globstar-parent expansion at the requested budget'
   // runner if the upstream amplification bug is accidentally reintroduced.
   const script = `const { Minimatch } = require(process.argv[1]);
     const pattern = Array(12).fill('**/../segment/tail').join('/');
-    const matcher = new Minimatch(pattern, { optimizationLevel: 2, braceExpandMax: 32 });
-    if (matcher.set.length > 32) throw new Error('Pattern expansion exceeded budget');
+    let size = 0;
+    try {
+      size = new Minimatch(pattern, { optimizationLevel: 2, braceExpandMax: 32 }).set.length;
+    } catch (error) {
+      // Newer releases (11.0.12 here) refuse the amplifying pattern outright instead of trimming it.
+      if (!(error instanceof RangeError) || !/too many patterns/.test(error.message)) throw error;
+    }
+    if (size > 32) throw new Error('Pattern expansion exceeded budget');
     if (!new Minimatch('src/**/*.ts').match('src/nested/file.ts')) throw new Error('Normal matching regressed');`;
   const child = spawnSync(process.execPath, ['--max-old-space-size=64', '-e', script, minimatchPath],
     { encoding: 'utf8', timeout: 10000, maxBuffer: 128 * 1024 });
