@@ -49,6 +49,10 @@ const orderLookups = []; // every order an account asked for by its address, and
 const fixtureUser = { id: 'smoke-user', firstName: 'Test', lastName: 'Buyer', email: 'buyer@example.invalid', phone: '+380501112233', username: 'smoke', role: 'USER', createdAt: '2026-09-16T12:00:00.000Z' };
 // Another customer of the shop, with an order of their own.
 const otherUser = { id: 'other-user', firstName: 'Other', lastName: 'Customer', email: 'other@example.invalid', phone: '+380509998877', username: 'other', role: 'USER', createdAt: '2026-09-02T12:00:00.000Z' };
+// Someone who registers during the visit, with an e-mail and a username that no account has yet.
+const newCustomer = { firstName: 'New', lastName: 'Registrant', email: 'registrant@example.invalid', username: 'fixtureregistrant' };
+let registeredUser = null; // the account the API creates for them
+const meAnswers = []; // whose account each /auth/me was answered with (null for a guest)
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE });
 const context = await browser.newContext({ locale: browserLocale, viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
@@ -207,11 +211,16 @@ await context.route('**/*', async (route) => {
   if (path === '/api/auth/register/request-code') { authCalls.push({ path, body: route.request().postDataJSON() }); return json({ ok: true }); }
   if (path === '/api/auth/register') {
     const body = route.request().postDataJSON(); authCalls.push({ path, body });
+    // As auth.ts: an e-mail or a username that has an account already is refused before the code is checked.
+    const taken = [fixtureUser, otherUser].find((user) => user.email === body.email || user.username === body.username);
+    if (taken) return json({ error: taken.email === body.email ? 'EMAIL_ALREADY_EXISTS' : 'USERNAME_ALREADY_EXISTS', message: 'Backend source-language message must not leak' }, 409);
     if (registerFailure) return json({ error: 'INVALID_VERIFICATION_CODE', message: 'Backend source-language message must not leak' }, 400);
-    sessionUser = fixtureUser; return json({ user: fixtureUser }, 201);
+    // A new account made of the form, signed in at once: no order, favourite or detail of another account comes with it.
+    registeredUser = { id: 'registered-user', firstName: body.firstName, lastName: body.lastName, email: body.email, phone: null, username: body.username, role: 'USER', createdAt: '2026-09-17T12:00:00.000Z' };
+    sessionUser = registeredUser; return json({ user: registeredUser }, 201);
   }
   // The API tells a guest 401 on /auth/me and on every account route, never 200 without a user.
-  if (path === '/api/auth/me') { await sessionAnswer; return sessionUser ? json({ user: sessionUser }) : json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401); }
+  if (path === '/api/auth/me') { await sessionAnswer; meAnswers.push(sessionUser?.id ?? null); return sessionUser ? json({ user: sessionUser }) : json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401); }
   if (/^\/api\/(account|orders\/my)(\/|$)/.test(path) && !sessionUser) {
     guestAccountRequests.push(route.request().method() + ' ' + path);
     return json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
@@ -284,10 +293,10 @@ try {
   const registration = page.getByRole('form', { name: t('auth.registrationForm') });
   await registration.locator('button[type="submit"]').click();
   await page.getByRole('alert').filter({ hasText: t('auth.firstNameIsRequired') }).first().waitFor();
-  await page.getByPlaceholder(t('auth.sakura'), { exact: true }).fill('Test');
-  await page.getByPlaceholder(t('auth.tanaka'), { exact: true }).fill('Buyer');
-  await page.getByPlaceholder('sakura@example.com').fill('buyer@example.invalid');
-  await page.getByPlaceholder('sakura_collector').fill('fixturebuyer');
+  await page.getByPlaceholder(t('auth.sakura'), { exact: true }).fill(newCustomer.firstName);
+  await page.getByPlaceholder(t('auth.tanaka'), { exact: true }).fill(newCustomer.lastName);
+  await page.getByPlaceholder('sakura@example.com').fill(newCustomer.email);
+  await page.getByPlaceholder('sakura_collector').fill(newCustomer.username);
   await page.getByPlaceholder(t('auth.atLeast8Characters'), { exact: true }).fill('fixture-password');
   await page.getByPlaceholder(t('auth.repeatYourPassword'), { exact: true }).fill('fixture-password');
   await registration.locator('label:has(input[type="checkbox"]) > span[aria-hidden="true"]').first().click();
@@ -564,20 +573,50 @@ try {
   sessionUser = null; registerFailure = false;
   await visit('/register/');
   const successfulRegistration = page.getByRole('form', { name: t('auth.registrationForm') });
-  await page.getByPlaceholder(t('auth.sakura'), { exact: true }).fill('Test');
-  await page.getByPlaceholder(t('auth.tanaka'), { exact: true }).fill('Buyer');
-  await page.getByPlaceholder('sakura@example.com').fill('buyer@example.invalid');
-  await page.getByPlaceholder('sakura_collector').fill('fixturebuyer');
+  await page.getByPlaceholder(t('auth.sakura'), { exact: true }).fill(newCustomer.firstName);
+  await page.getByPlaceholder(t('auth.tanaka'), { exact: true }).fill(newCustomer.lastName);
+  await page.getByPlaceholder('sakura@example.com').fill(newCustomer.email);
+  await page.getByPlaceholder('sakura_collector').fill(newCustomer.username);
   await page.getByPlaceholder(t('auth.atLeast8Characters'), { exact: true }).fill('fixture-password');
   await page.getByPlaceholder(t('auth.repeatYourPassword'), { exact: true }).fill('fixture-password');
   await successfulRegistration.locator('label:has(input[type="checkbox"]) > span[aria-hidden="true"]').first().click();
   await successfulRegistration.locator('button[type="submit"]').click();
   await page.getByPlaceholder('123456').fill('123456');
+  const answersBeforeRegistration = meAnswers.length;
   await successfulRegistration.locator('button[type="submit"]').click();
   await page.waitForURL(u => u.pathname.replace(/\/$/, '') === localized('/profile'));
   await page.getByRole('heading', { name: t('account.profile'), level: 1, exact: true }).waitFor();
   await settleNetwork();
   check('Successful fixture sign-in, registration and profile settings save retain locale and existing API payload contracts');
+  // The registration made an account of its own (auth.ts creates the user from the form and signs it in): its session,
+  // settings, orders and favourites are its own, and nothing of the accounts signed in on this device before shows.
+  const foreign = [fixtureUser.email, fixtureUser.phone, otherUser.email, otherUser.phone, accountOrder.number, otherOrder.number];
+  const expectNothingForeign = async (where) => {
+    const shown = await page.locator('body').innerText();
+    for (const value of foreign) assert.ok(!shown.includes(value), `The new account sees "${value}" on ${where}`);
+  };
+  assert.equal(await page.getByText(t('account.noOrdersYet'), { exact: true }).count(), 1, 'A new account has no latest order');
+  await expectNothingForeign('/profile/');
+  await visit('/profile/settings/');
+  await page.getByRole('heading', { name: t('account.profileSettings'), level: 1, exact: true }).waitFor();
+  const field = (placeholder) => page.getByPlaceholder(placeholder, { exact: true }).inputValue();
+  assert.deepEqual(
+    { firstName: await field(t('account.enterYourFirstName')), lastName: await field(t('account.enterYourLastName')), email: await field('name@example.com'), phone: await field('+380 XX XXX XX XX') },
+    { firstName: newCustomer.firstName, lastName: newCustomer.lastName, email: newCustomer.email, phone: '' }, 'The settings show the new account');
+  await expectNothingForeign('/profile/settings/');
+  await visit('/profile/orders/');
+  await page.getByText(t('account.noOrdersYet'), { exact: true }).waitFor();
+  assert.equal(await page.locator('main article').count(), 0, 'A new account has no orders');
+  await expectNothingForeign('/profile/orders/');
+  await visit('/favorites/');
+  await page.getByText(t('shop.emptyList'), { exact: true }).waitFor();
+  assert.equal(await page.locator('main article').count(), 0, 'A new account has no favourites');
+  await expectNothingForeign('/favorites/');
+  assert.ok(registeredUser && ![fixtureUser.id, otherUser.id].includes(registeredUser.id), 'The API created a new account');
+  assert.equal(sessionUser, registeredUser, 'The session is that of the new account');
+  const answers = meAnswers.slice(answersBeforeRegistration);
+  assert.ok(answers.length > 0 && answers.every((id) => id === registeredUser.id), '/auth/me answers with the new account: ' + JSON.stringify(answers));
+  check('Registration creates an account of its own: /auth/me answers with it, and it gets no order, favourite or personal data of the accounts before it');
   sessionUser = null;
   await expectSignInInsteadOf('/profile/addresses/');
   for (const nextLocale of [target, routeLocale]) {
@@ -603,7 +642,7 @@ try {
   await expectAddresses();
   check('Sign-in leads back to the address page in the chosen language; a customer sees it localized with current-locale links');
   const localWriteLog = await localWrites.writes(page);
-  assertNoPersonalDataWritten(localWriteLog, { ...contact, password: 'fixture-password', accountEmail: fixtureUser.email, otherAccountEmail: otherUser.email }, 'At the end of the visit');
+  assertNoPersonalDataWritten(localWriteLog, { ...contact, password: 'fixture-password', accountEmail: fixtureUser.email, otherAccountEmail: otherUser.email, registeredAccountEmail: newCustomer.email }, 'At the end of the visit');
   check('No write to localStorage carried the order, the customer\'s data, a password or an account e-mail, also none removed again');
   assert.deepEqual(errors, []);
   // The only 404s are the API refusing orders that were not the asking account's own.
