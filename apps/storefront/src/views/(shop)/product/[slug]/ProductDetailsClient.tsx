@@ -14,20 +14,15 @@ import Link from '../../../../i18n/navigation';
 import { useRouter } from '../../../../i18n/navigation';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  addAccountFavorite,
-  getAccountFavorites,
   getCatalogProductBySlug,
   getCatalogResinColors,
-  removeAccountFavorite,
   resolveMediaUrl,
   type CatalogResinColor,
 } from '../../../../lib/api';
-import {
-  addCartItem,
-  addFavorite,
-  isFavorite,
-  removeFavorite,
-} from '../../../../lib/demo-store';
+import { addCartItem } from '../../../../lib/demo-store';
+import { favorites } from '../../../../lib/favorites';
+import { toFavorite } from '../../../../lib/favorites-storage';
+import { useIsFavorite } from '../../../../lib/use-favorites';
 import {
   FALLBACK_RESIN_COLORS,
   colorLabelWithStock,
@@ -85,33 +80,6 @@ function formatDate(value: string | null, locale: string) {
     month: 'long',
     year: 'numeric',
   }).format(date);
-}
-
-function isAuthError(error: unknown) {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 401 || status === 403;
-}
-
-function buildGuestFavoritePayload(product: Product) {
-  product = getSourceProductPresentation(product);
-  const coverImage = product.images.find((image) => image.isCover) ?? product.images[0] ?? null;
-
-  return {
-    productId: product.id,
-    slug: product.slug,
-    title: product.title,
-    series: product.series ?? product.franchise?.name ?? product.brand?.name ?? null,
-    priceFrom: product.priceFrom,
-    hasPriceRange: product.pricing?.hasPriceRange === true,
-    currency: product.currency,
-    isAdult: product.isAdult,
-    coverImage: coverImage
-      ? {
-          url: coverImage.url,
-          alt: coverImage.alt ?? product.title,
-        }
-      : null,
-  };
 }
 
 function ageRatingLabel(t: Translator, value: string) {
@@ -800,8 +768,7 @@ function ProductInfo({
   const router = useRouter();
 
   const [quantity, setQuantity] = useState(1);
-  const [wishAdded, setWishAdded] = useState(false);
-  const [wishPending, setWishPending] = useState(false);
+  const wishAdded = useIsFavorite(product.id);
   const [cartAdded, setCartAdded] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
 
@@ -815,36 +782,6 @@ function ProductInfo({
       (selectedFinish === 'MONO' ? selectedColorPriceDelta : 0));
 
   const maxQty = 99;
-
-  useEffect(() => {
-    let active = true;
-
-    async function syncWishlistState() {
-      const guestState = isFavorite(product.id);
-
-      if (active) {
-        setWishAdded(guestState);
-      }
-
-      try {
-        const response = await getAccountFavorites();
-
-        if (!active) return;
-
-        setWishAdded(response.items.some((item) => item.productId === product.id));
-      } catch (error) {
-        if (!isAuthError(error)) {
-          console.error(error);
-        }
-      }
-    }
-
-    void syncWishlistState();
-
-    return () => {
-      active = false;
-    };
-  }, [product.id]);
 
   const subtitle = useMemo(() => {
     return (
@@ -944,39 +881,6 @@ function ProductInfo({
     }
   }
 
-  async function handleWishlist() {
-    if (wishPending) return;
-
-    const nextValue = !wishAdded;
-    setWishAdded(nextValue);
-    setWishPending(true);
-
-    try {
-      if (nextValue) {
-        try {
-          await addAccountFavorite(product.id);
-        } catch (error) {
-          if (!isAuthError(error)) throw error;
-
-          addFavorite(buildGuestFavoritePayload(product));
-        }
-      } else {
-        try {
-          await removeAccountFavorite(product.id);
-        } catch (error) {
-          if (!isAuthError(error)) throw error;
-
-          removeFavorite(product.id);
-        }
-      }
-    } catch (error) {
-      console.error(error);
-      setWishAdded(!nextValue);
-    } finally {
-      setWishPending(false);
-    }
-  }
-
   return (
     <div className={styles.info}>
       <p className={styles.seriesLabel}>{subtitle}</p>
@@ -1046,8 +950,8 @@ function ProductInfo({
           <button
             type="button"
             className={styles.btnSecondary}
-            onClick={() => void handleWishlist()}
-            disabled={wishPending}
+            onClick={() => void favorites.toggle(toFavorite(product), product.title)}
+            aria-pressed={wishAdded}
           >
             <IconHeart size={15} filled={wishAdded} />
             {wishAdded ? t('shop.savedToFavorites') : t('shop.addToFavorites')}

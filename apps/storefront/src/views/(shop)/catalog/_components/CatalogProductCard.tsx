@@ -5,19 +5,16 @@ import { resolveProductPresentation } from '../../../../i18n/catalog-policy';
 import type { Translator } from '../../../../i18n/translate';
 import Image from 'next/image';
 import Link from '../../../../i18n/navigation';
-import { useEffect, useState, type MouseEvent } from 'react';
+import type { MouseEvent } from 'react';
 
 import { IconHeart } from '../../../../components/icons';
 import {
   resolveMediaUrl,
   type CatalogProductListItem,
 } from '../../../../lib/api';
-import {
-  addFavorite,
-  isFavorite,
-  removeFavorite,
-  subscribeToFavoritesChange,
-} from '../../../../lib/demo-store';
+import { favorites } from '../../../../lib/favorites';
+import { toFavorite } from '../../../../lib/favorites-storage';
+import { useIsFavorite } from '../../../../lib/use-favorites';
 import { formatProductPriceLabel } from '../catalog.utils';
 import styles from '../Catalog.module.css';
 
@@ -47,15 +44,7 @@ export function CatalogProductCard({ product: sourceProduct }: CatalogProductCar
   const imageUrl = resolveMediaUrl(product.coverImage?.url);
   const metaLine = getMetaLine(product);
 
-  const [wished, setWished] = useState(false);
-
-  useEffect(() => {
-    setWished(isFavorite(product.id));
-
-    return subscribeToFavoritesChange(() => {
-      setWished(isFavorite(product.id));
-    });
-  }, [product.id]);
+  const wished = useIsFavorite(product.id);
 
   // Цена в карточке — та же, по которой каталог сортирует price_asc/price_desc.
   // Если активных вариаций несколько и стоят они по-разному, цена подписывается «від».
@@ -69,26 +58,7 @@ export function CatalogProductCard({ product: sourceProduct }: CatalogProductCar
     event.preventDefault();
     event.stopPropagation();
 
-    if (wished) {
-      removeFavorite(product.id);
-      return;
-    }
-
-    addFavorite({
-      productId: product.id,
-      slug: product.slug,
-      title: sourceProduct.title,
-      series:
-        sourceProduct.series ??
-        sourceProduct.franchise?.name ??
-        sourceProduct.brand?.name ??
-        null,
-      priceFrom: product.priceFrom,
-      hasPriceRange: product.pricing?.hasPriceRange === true,
-      currency: product.currency,
-      isAdult: product.isAdult,
-      coverImage: sourceProduct.coverImage,
-    });
+    void favorites.toggle(toFavorite(sourceProduct), product.title);
   }
 
   return (

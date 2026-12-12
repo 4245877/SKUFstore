@@ -43,28 +43,9 @@ export type StoreOrder = {
   total: number;
 };
 
-export type FavoriteSnapshot = {
-  productId: string;
-  slug: string;
-  title: string;
-  series?: string | null;
-  priceFrom: number;
-  /** У товара несколько активных вариаций с разной ценой: цену подписываем «від». */
-  hasPriceRange?: boolean;
-  currency: string;
-  isAdult?: boolean;
-  coverImage?: {
-    url: string;
-    alt: string | null;
-  } | null;
-  addedAt: string;
-};
-
 const CART_KEY = 'skufnya:cart';
 const ORDERS_KEY = 'skufnya:orders';
 const LAST_ORDER_KEY = 'skufnya:last-order';
-const FAVORITES_KEY = 'skufnya:favorites';
-const FAVORITES_CHANGED_EVENT = 'skufnya:favorites:changed';
 const CART_CHANGED_EVENT = 'skufnya:cart:changed';
 
 const dateFormatter = new Intl.DateTimeFormat('uk-UA', {
@@ -327,87 +308,9 @@ export function writeLastOrder(order: StoreOrder | null) {
   window.sessionStorage.removeItem(LAST_ORDER_KEY);
 }
 
-function emitFavoritesChanged() {
-  if (!hasWindow()) return;
-  window.dispatchEvent(new CustomEvent(FAVORITES_CHANGED_EVENT));
-}
-
 function emitCartChanged() {
   if (!hasWindow()) return;
   window.dispatchEvent(new CustomEvent(CART_CHANGED_EVENT));
-}
-
-export function readFavorites(): FavoriteSnapshot[] {
-  if (!hasWindow()) return [];
-  return safeParse<FavoriteSnapshot[]>(window.localStorage.getItem(FAVORITES_KEY), []);
-}
-
-export function writeFavorites(items: FavoriteSnapshot[]) {
-  if (!hasWindow()) return;
-  window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(items));
-  emitFavoritesChanged();
-}
-
-export function isFavorite(productId: string) {
-  return readFavorites().some((item) => item.productId === productId);
-}
-
-export function addFavorite(
-  item: Omit<FavoriteSnapshot, 'addedAt'> & { addedAt?: string },
-) {
-  const current = readFavorites();
-  const existing = current.find((entry) => entry.productId === item.productId);
-
-  if (existing) {
-    return current;
-  }
-
-  const nextItem: FavoriteSnapshot = {
-    ...item,
-    addedAt: item.addedAt ?? new Date().toISOString(),
-  };
-
-  const next = [nextItem, ...current];
-  writeFavorites(next);
-  return next;
-}
-
-export function removeFavorite(productId: string) {
-  const next = readFavorites().filter((item) => item.productId !== productId);
-  writeFavorites(next);
-  return next;
-}
-
-export function clearFavorites() {
-  if (!hasWindow()) return;
-  window.localStorage.removeItem(FAVORITES_KEY);
-  emitFavoritesChanged();
-}
-
-export function toggleFavorite(item: Omit<FavoriteSnapshot, 'addedAt'>) {
-  if (isFavorite(item.productId)) {
-    const items = removeFavorite(item.productId);
-    return { wished: false, items };
-  }
-
-  const items = addFavorite(item);
-  return { wished: true, items };
-}
-
-export function subscribeToFavoritesChange(listener: () => void) {
-  if (!hasWindow()) {
-    return () => {};
-  }
-
-  const handleChange = () => listener();
-
-  window.addEventListener(FAVORITES_CHANGED_EVENT, handleChange);
-  window.addEventListener('storage', handleChange);
-
-  return () => {
-    window.removeEventListener(FAVORITES_CHANGED_EVENT, handleChange);
-    window.removeEventListener('storage', handleChange);
-  };
 }
 
 export function getCartItemsCount(items: CartItem[] = readCart()) {

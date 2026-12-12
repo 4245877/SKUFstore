@@ -1,3 +1,5 @@
+import { clearOrderAttempt } from './order-attempt.ts';
+
 // Short-lived, per-tab order confirmation. Never migrate legacy localStorage PII.
 const ORDER_KEYS = ['skufnya:orders', 'skufnya:last-order'];
 const TTL_MS = 30 * 60 * 1000;
@@ -7,10 +9,10 @@ export function clearPrivateOrderData(includeSession = true) {
     try { window.localStorage.removeItem(key); } catch { /* storage optional */ }
     if (includeSession) try { window.sessionStorage.removeItem(key); } catch { /* storage optional */ }
   }
-  if (includeSession) try {
-    window.sessionStorage.removeItem('skufnya:checkout-draft');
-    window.sessionStorage.removeItem('skufnya:pending-order-key');
-  } catch { /* storage optional */ }
+  if (includeSession) {
+    try { window.sessionStorage.removeItem('skufnya:checkout-draft'); } catch { /* storage optional */ }
+    clearOrderAttempt();
+  }
 }
 export function readPrivateSession<T>(key: string): T | null {
   clearPrivateOrderData(false);

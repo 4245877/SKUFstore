@@ -12,6 +12,7 @@ import {
   type AccountUser,
   type OrderRecord,
 } from '../../../lib/api';
+import SignOutButton from '../../../components/account/SignOutButton';
 import styles from './ProfilePage.module.css';
 
 function formatPrice(value: number) {
@@ -300,6 +301,9 @@ export default function ProfilePage() {
 
               <Link href="/profile/settings" className={styles.secondaryButtonWide}>
                 {t('account.edit')} </Link>
+
+              <SignOutButton className={styles.secondaryButtonWide} />
+              <p className={styles.signOutNote}>{t('auth.signOutExplained')}</p>
             </section>
 
             <section className={styles.card}>

@@ -1,5 +1,6 @@
 import { publicCatalogAttributes } from './public-catalog-attributes.ts';
 import { clearPrivateOrderData } from './private-session.ts';
+import { beginOrderAttempt, clearOrderAttempt } from './order-attempt.ts';
 import type { LocalizedCatalogFields } from '../i18n/catalog-policy';
 import { ApiConnectionError } from './catalog-errors.ts';
 
@@ -203,8 +204,11 @@ export async function apiFetch<T>(path: string, init: ApiFetchInit = {}): Promis
 
   const headers = new Headers(fetchInit.headers ?? {});
 
-  // Автоматически ставим application/json, если это не FormData (файлы)
-  if (!(fetchInit.body instanceof FormData) && !headers.has('Content-Type')) {
+  // Content-Type описывает тело, поэтому без тела его нет: API отклоняет пустой
+  // JSON (400), а GET с этим заголовком браузер предваряет лишним CORS-preflight.
+  // JSON у витрины — всегда строка; FormData, URLSearchParams и Blob сообщают
+  // свой тип сами.
+  if (typeof fetchInit.body === 'string' && fetchInit.body !== '' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
@@ -339,6 +343,12 @@ export async function apiFetch<T>(path: string, init: ApiFetchInit = {}): Promis
   }
 
   throw lastError instanceof Error ? lastError : new Error(`Request failed for ${path}`);
+}
+
+/** The session is missing, expired or revoked. A failed connection proves nothing about it. */
+export function isAuthError(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 401 || status === 403;
 }
 
 async function apiFetchWithSession<T>(path: string, init: ApiFetchInit = {}): Promise<T> {
@@ -847,9 +857,10 @@ export type CatalogProductDetail = LocalizedCatalogFields & {
   [key: string]: any;
 };
 
-export async function getCatalogProductBySlug(slug: string): Promise<CatalogProductDetail> {
+export async function getCatalogProductBySlug(slug: string, init: ApiFetchInit = {}): Promise<CatalogProductDetail> {
   const response = await apiFetch<AnyRecord>(`/api/catalog/products/${encodeURIComponent(slug)}`, {
     cache: 'force-cache',
+    ...init,
   });
 
   return normalizeCatalogProductDetail(response);
@@ -1030,25 +1041,25 @@ export type AccountFavoriteItem = LocalizedCatalogFields & {
   } | null;
 };
 
-export async function getAccountFavorites(): Promise<{ items: AccountFavoriteItem[] }> {
-  return apiFetchWithSession<{ items: AccountFavoriteItem[] }>('/api/account/favorites');
+/** Session and favourites checks run on every page: they give up in seconds, not minutes. */
+const ACCOUNT_READ: ApiFetchInit = { maxAttempts: 2, timeoutMs: 8_000, totalBudgetMs: 15_000 };
+const ACCOUNT_WRITE: ApiFetchInit = { timeoutMs: 10_000 };
+
+export async function getAccountFavorites(init: ApiFetchInit = {}): Promise<{ items: AccountFavoriteItem[] }> {
+  return apiFetchWithSession<{ items: AccountFavoriteItem[] }>('/api/account/favorites', { ...ACCOUNT_READ, ...init });
 }
 
-export async function addAccountFavorite(productId: string) {
+export async function addAccountFavorite(productId: string, init: ApiFetchInit = {}) {
   return apiFetchWithSession<{ wished: true; item: AccountFavoriteItem }>(
     `/api/account/favorites/${encodeURIComponent(productId)}`,
-    {
-      method: 'POST',
-    },
+    { ...ACCOUNT_WRITE, ...init, method: 'POST' },
   );
 }
 
-export async function removeAccountFavorite(productId: string) {
+export async function removeAccountFavorite(productId: string, init: ApiFetchInit = {}) {
   return apiFetchWithSession<{ wished: false; productId: string }>(
     `/api/account/favorites/${encodeURIComponent(productId)}`,
-    {
-      method: 'DELETE',
-    },
+    { ...ACCOUNT_WRITE, ...init, method: 'DELETE' },
   );
 }
 
@@ -1070,9 +1081,19 @@ export type UpdateAccountProfileInput = {
   phone?: string | null;
 };
 
-export async function getAccountProfile(): Promise<AccountUser> {
-  const response = await apiFetchWithSession<{ user: AccountUser }>('/api/auth/me');
+export async function getAccountProfile(init: ApiFetchInit = {}): Promise<AccountUser> {
+  const response = await apiFetchWithSession<{ user: AccountUser }>('/api/auth/me', init);
   return response.user;
+}
+
+/** Who is signed in, or null for a guest. Throws only when the API gave no answer. */
+export async function getSessionUser(init: ApiFetchInit = {}): Promise<AccountUser | null> {
+  try {
+    return (await getAccountProfile({ ...ACCOUNT_READ, ...init })) ?? null;
+  } catch (error) {
+    if (isAuthError(error)) return null;
+    throw error;
+  }
 }
 
 export type RegisterInput = {
@@ -1114,12 +1135,14 @@ export async function loginAccount(payload: LoginInput): Promise<{ user: Account
   });
 }
 
+/** The API revokes every session of the account, on all devices. */
 export async function logoutAccount(): Promise<{ ok: true }> {
-  clearPrivateOrderData();
-  pendingOrder = null;
-  return apiFetchWithSession<{ ok: true }>('/api/auth/logout', {
+  const result = await apiFetchWithSession<{ ok: true }>('/api/auth/logout', {
+    ...ACCOUNT_WRITE,
     method: 'POST',
   });
+  clearPrivateOrderData();
+  return result;
 }
 
 export async function updateAccountProfile(
@@ -1251,32 +1274,20 @@ export type CreateOrderInput = {
   }>;
 };
 
-// Persist only a request fingerprint and random key, never the customer payload.
-// A reload after an ambiguous network failure retains checkout idempotency.
-const PENDING_ORDER_KEY = 'skufnya:pending-order-key';
-let pendingOrder: { fingerprint: string; key: string; expiresAt: number } | null = null;
 export async function createOrder(payload: CreateOrderInput): Promise<{ order: OrderRecord }> {
-  const body = JSON.stringify(payload);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
-  const fingerprint = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  const attempt = beginOrderAttempt();
   try {
-    const stored = JSON.parse(window.sessionStorage.getItem(PENDING_ORDER_KEY) ?? 'null');
-    if (stored?.fingerprint === fingerprint && stored.expiresAt > Date.now() &&
-        typeof stored.key === 'string' && /^[a-zA-Z0-9_-]{16,100}$/.test(stored.key)) pendingOrder = stored;
-  } catch { /* Storage is optional; memory still protects manual retries. */ }
-  if (!pendingOrder || pendingOrder.fingerprint !== fingerprint || pendingOrder.expiresAt <= Date.now()) {
-    pendingOrder = { fingerprint, key: crypto.randomUUID(), expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+    const result = await apiFetchWithSession<{ order: OrderRecord }>('/api/orders', {
+      method: 'POST', body: JSON.stringify(payload), headers: { 'Idempotency-Key': attempt.key }, retry: false,
+    });
+    // Without an order in the answer its fate is unknown, whatever the status says.
+    if (!result?.order?.id) throw new Error('The order response contains no order');
+    clearOrderAttempt();
+    return result;
+  } catch (error) {
+    attempt.failed(error);
+    throw error;
   }
-  const key = pendingOrder.key;
-  try { window.sessionStorage.setItem(PENDING_ORDER_KEY, JSON.stringify(pendingOrder)); } catch { /* storage optional */ }
-  const result = await apiFetchWithSession<{ order: OrderRecord }>('/api/orders', {
-    method: 'POST', body, headers: { 'Idempotency-Key': key }, retry: false,
-  });
-  if (pendingOrder?.key === key) {
-    pendingOrder = null;
-    try { window.sessionStorage.removeItem(PENDING_ORDER_KEY); } catch { /* storage optional */ }
-  }
-  return result;
 }
 
 export type OrdersPageMeta = {

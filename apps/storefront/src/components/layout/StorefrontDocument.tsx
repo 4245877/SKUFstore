@@ -4,6 +4,8 @@ import { Manrope, Playfair_Display, Shippori_Mincho } from "next/font/google";
 import "../../app/globals.css";
 import Header from "./Header";
 import Footer from "./Footer";
+import SessionBoundary from "./SessionBoundary";
+import StoreNotices from "./StoreNotices";
 import StoreAnalytics from "../StoreAnalytics";
 
 
@@ -43,8 +45,9 @@ export default function StorefrontDocument({
         <LocaleProvider locale={locale}>
         <StoreAnalytics />
         <Header locale={locale} isNotFound={isNotFound} />
-        {children}
+        <SessionBoundary>{children}</SessionBoundary>
         <Footer locale={locale} />
+        <StoreNotices />
         </LocaleProvider>
       </body>
     </html>

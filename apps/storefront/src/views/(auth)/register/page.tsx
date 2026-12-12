@@ -7,6 +7,7 @@ import type { Translator } from '../../../i18n/translate';
 import { useEffect, useState, useId } from 'react';
 import Link from '../../../i18n/navigation';
 import { useRouter } from '../../../i18n/navigation';
+import { accountSession } from '../../../lib/account-session';
 import {
   buildOAuthStartUrl,
   registerAccount,
@@ -169,7 +170,7 @@ export default function RegisterPage() {
         return;
       }
 
-      await registerAccount({
+      const { user } = await registerAccount({
         firstName: form.firstName,
         lastName: form.lastName,
         username: form.username,
@@ -179,6 +180,7 @@ export default function RegisterPage() {
         remember: true,
       });
 
+      accountSession.signedIn(user);
       router.push('/profile');
     } catch (error) {
       const message =

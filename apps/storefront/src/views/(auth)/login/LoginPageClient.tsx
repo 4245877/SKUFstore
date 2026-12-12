@@ -8,6 +8,7 @@ import { useEffect, useState, useId } from 'react';
 import Link from '../../../i18n/navigation';
 import { useSearchParams } from 'next/navigation';
 import { useRouter } from '../../../i18n/navigation';
+import { accountSession } from '../../../lib/account-session';
 import { buildOAuthStartUrl, loginAccount } from '../../../lib/api';
 import {
   IconAlert,
@@ -178,12 +179,13 @@ export default function LoginPage() {
     setGlobalError('');
 
     try {
-      await loginAccount({
+      const { user } = await loginAccount({
         email: values.email,
         password: values.password,
         remember: values.remember,
       });
 
+      accountSession.signedIn(user);
       router.push(returnTo);
     } catch (error) {
       setGlobalError(getFriendlyError(t, error));

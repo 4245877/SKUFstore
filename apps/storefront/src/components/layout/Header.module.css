@@ -913,6 +913,23 @@
   }
 }
 
+/* Вихід — кнопка серед посилань меню, тому й виглядає так само */
+.menuButton {
+  width: 100%;
+  text-align: left;
+}
+
+.menuButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mobileNavLinks .menuButton {
+  padding: 4px 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 .mobileNavBrand {
   font-family: var(--font-jp);
   font-size: 11px;

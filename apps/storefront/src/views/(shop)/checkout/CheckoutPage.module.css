@@ -472,6 +472,12 @@
   font-size: 21px;
 }
 
+.priceNote {
+  margin: 0 24px 16px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .errorBox {
   margin: 0 24px 16px;
   padding: 12px 14px;
@@ -666,6 +672,7 @@
     margin-right: 18px;
   }
 
+  .priceNote,
   .errorBox,
   .legalNote,
   .backLink {

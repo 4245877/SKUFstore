@@ -1,0 +1,87 @@
+.stack {
+  position: fixed;
+  /* A page with a bar at the bottom names its height in --page-bar. */
+  bottom: calc(24px + var(--page-bar, 0px));
+  right: var(--gutter);
+  /* Above the mobile menu: signing out from it can fail too. */
+  z-index: 600;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  max-width: min(360px, calc(100vw - 2 * var(--gutter)));
+  pointer-events: none;
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 8px 12px 20px;
+  border: 1px solid rgba(255,255,255,0.15);
+  border-radius: 2px;
+  background: var(--ink);
+  color: var(--cream);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  line-height: 1.5;
+  pointer-events: auto;
+  animation: noticeIn 0.4s var(--ease-out-expo) both;
+}
+
+.icon {
+  flex-shrink: 0;
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--gold-light);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.close {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  margin-top: -6px;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.action:focus-visible,
+.close:focus-visible {
+  outline: 2px solid var(--gold-light);
+  outline-offset: 2px;
+}
+
+@keyframes noticeIn {
+  from { opacity: 0; transform: translateY(16px) scale(0.95); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (pointer: coarse) {
+  .close,
+  .action {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notice {
+    animation: none;
+  }
+}

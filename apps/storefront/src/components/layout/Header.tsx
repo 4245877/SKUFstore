@@ -15,15 +15,16 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { getAccountProfile, getShippingPolicy, type ShippingPolicy } from '../../lib/api';
+import { getShippingPolicy, type ShippingPolicy } from '../../lib/api';
 import {
   formatPrice,
   getCartItemsCount,
   readCart,
-  readFavorites,
   subscribeToCartChange,
-  subscribeToFavoritesChange,
 } from '../../lib/demo-store';
+import { useAccountSession } from '../../lib/use-account-session';
+import { useFavorites } from '../../lib/use-favorites';
+import SignOutButton from '../account/SignOutButton';
 import { IconBag, IconBow } from '../icons';
 import styles from './Header.module.css';
 
@@ -42,6 +43,7 @@ type NavItem = {
   mega?: Array<{
     heading: string;
     links: MegaLink[];
+    isAccount?: boolean;
   }>;
 };
 
@@ -75,6 +77,7 @@ export default function Header({ locale = DEFAULT_LOCALE, isNotFound = false }: 
         },
         {
           heading: t('nav.account'),
+          isAccount: true,
           links: [
             { label: t('nav.profile'), href: '/profile' },
             { label: t('nav.orders'), href: '/profile/orders' },
@@ -139,8 +142,10 @@ export default function Header({ locale = DEFAULT_LOCALE, isNotFound = false }: 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
   const [cartCount, setCartCount] = useState(0);
-  const [wishCount, setWishCount] = useState(0);
-  const [accountHref, setAccountHref] = useState('/login');
+  const wishCount = useFavorites().items.length;
+  const session = useAccountSession();
+  // Without an answer from the API a known account keeps its own link.
+  const accountHref = session.expectedUserId ? '/profile' : '/login';
 
   const searchRef = useRef<HTMLInputElement>(null);
   const megaTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -150,25 +155,6 @@ export default function Header({ locale = DEFAULT_LOCALE, isNotFound = false }: 
     window.addEventListener('scroll', onScroll, { passive: true });
 
     return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function syncAuth() {
-      try {
-        await getAccountProfile();
-        if (!cancelled) setAccountHref('/profile');
-      } catch {
-        if (!cancelled) setAccountHref('/login');
-      }
-    }
-
-    syncAuth();
-
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   useEffect(() => {
@@ -186,20 +172,11 @@ export default function Header({ locale = DEFAULT_LOCALE, isNotFound = false }: 
   }, [mobileOpen]);
 
   useEffect(() => {
-    const syncCounters = () => {
-      setCartCount(getCartItemsCount(readCart()));
-      setWishCount(readFavorites().length);
-    };
+    const syncCartCount = () => setCartCount(getCartItemsCount(readCart()));
 
-    syncCounters();
+    syncCartCount();
 
-    const unsubscribeCart = subscribeToCartChange(syncCounters);
-    const unsubscribeFavorites = subscribeToFavoritesChange(syncCounters);
-
-    return () => {
-      unsubscribeCart();
-      unsubscribeFavorites();
-    };
+    return subscribeToCartChange(syncCartCount);
   }, []);
 
   const handleNavEnter = (label: string) => {
@@ -366,6 +343,14 @@ export default function Header({ locale = DEFAULT_LOCALE, isNotFound = false }: 
                                   </Link>
                                 </li>
                               ))}
+                              {col.isAccount && session.status === 'account' && (
+                                <li>
+                                  <SignOutButton
+                                    className={`${styles.megaLink} ${styles.menuButton}`}
+                                    onSignedOut={() => setActiveMenu(null)}
+                                  />
+                                </li>
+                              )}
                             </ul>
                           </div>
                         ))}
@@ -689,6 +674,11 @@ export default function Header({ locale = DEFAULT_LOCALE, isNotFound = false }: 
               <Link href={href('/cart')} tabIndex={mobileOpen ? 0 : -1} onClick={closeMobileMenu}>
                 {t('nav.cart')}
               </Link>
+              <SignOutButton
+                className={styles.menuButton}
+                tabIndex={mobileOpen ? 0 : -1}
+                onSignedOut={closeMobileMenu}
+              />
             </div>
             <p className={styles.mobileNavBrand}>
               <IconBow size={14} /> SKUFNYA · スクフニャ

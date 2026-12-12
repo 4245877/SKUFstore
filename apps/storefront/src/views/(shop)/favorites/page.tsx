@@ -3,32 +3,26 @@
 import { formatLocaleDate } from '../../../i18n/presentation';
 import { countNoun } from '../../../i18n/presentation';
 import { useI18n } from '../../../i18n/client';
-import { getSourceProductPresentation, resolveProductPresentation } from '../../../i18n/catalog-policy';
+import { resolveProductPresentation } from '../../../i18n/catalog-policy';
 import type { PublishedLocale } from '../../../i18n/locales';
 import type { Translator } from '../../../i18n/translate';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from '../../../i18n/navigation';
 import { useRouter } from '../../../i18n/navigation';
 import s from './FavoritesPage.module.css';
 import {
-  addAccountFavorite,
-  getAccountFavorites,
   getCatalogProducts,
-  getCatalogProductBySlug,
-  removeAccountFavorite,
   resolveMediaUrl,
   type AccountFavoriteItem,
   type CatalogProductListItem,
   type CatalogProductDetail,
 } from '../../../lib/api';
-import {
-  addFavorite,
-  clearFavorites,
-  readFavorites,
-  removeFavorite,
-  subscribeToFavoritesChange,
-  type FavoriteSnapshot,
-} from '../../../lib/demo-store';
+import { favorites, type FavoriteEntry } from '../../../lib/favorites';
+import { toFavorite } from '../../../lib/favorites-storage';
+import { notices } from '../../../lib/notices';
+import { useAccountSession } from '../../../lib/use-account-session';
+import { useCurrentProducts } from '../../../lib/use-current-products';
+import { useFavorites } from '../../../lib/use-favorites';
 import {
   IconBow,
   IconCart,
@@ -40,7 +34,6 @@ import {
 
 type ViewMode = 'grid' | 'list';
 type SortKey = 'added' | 'price-asc' | 'price-desc' | 'name';
-type SourceMode = 'loading' | 'guest' | 'account';
 
 type FavoriteItem = {
   productId: string;
@@ -55,12 +48,13 @@ type FavoriteItem = {
   imageUrl: string | null;
   imageAlt: string | null;
   addedAt: string;
+  /** The catalogue does not have the product now: nothing to open, choose or add up. */
+  isUnavailable: boolean;
+  entry: FavoriteEntry;
 };
 
-function isAuthError(error: unknown) {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 401 || status === 403;
-}
+type FavoriteView = Omit<FavoriteItem, 'isUnavailable' | 'entry'>;
+const NO_ENTRIES: readonly FavoriteEntry[] = [];
 
 function formatPrice(value: number, currency: string) {
   return new Intl.NumberFormat('uk-UA', {
@@ -78,7 +72,7 @@ function getMetaLabel(...values: Array<string | null | undefined>) {
   return values.find((value) => Boolean(value?.trim()))?.trim() ?? null;
 }
 
-function mapAccountFavorite(t: Translator, source: AccountFavoriteItem, locale: PublishedLocale): FavoriteItem {
+function mapAccountFavorite(t: Translator, source: AccountFavoriteItem, locale: PublishedLocale): FavoriteView {
   const item = resolveProductPresentation(source, locale);
   return {
     productId: item.productId,
@@ -103,7 +97,7 @@ function mapAccountFavorite(t: Translator, source: AccountFavoriteItem, locale: 
   };
 }
 
-function mapGuestFavorite(t: Translator, item: FavoriteSnapshot): FavoriteItem {
+function mapLocalFavorite(t: Translator, item: FavoriteEntry): FavoriteView {
   return {
     productId: item.productId,
     slug: item.slug,
@@ -119,27 +113,8 @@ function mapGuestFavorite(t: Translator, item: FavoriteSnapshot): FavoriteItem {
   };
 }
 
-function buildGuestFavoriteSnapshot(t: Translator, product: CatalogProductListItem): Omit<FavoriteSnapshot, 'addedAt'> {
-  product = getSourceProductPresentation(product);
-  return {
-    productId: product.id,
-    slug: product.slug,
-    title: product.title,
-    series: product.series ?? product.franchise?.name ?? product.brand?.name ?? product.category?.name ?? null,
-    priceFrom: product.priceFrom,
-    hasPriceRange: Boolean(product.pricing?.hasPriceRange),
-    currency: product.currency,
-    isAdult: product.isAdult,
-    coverImage: product.coverImage
-      ? {
-          url: product.coverImage.url,
-          alt: product.coverImage.alt ?? product.title,
-        }
-      : null,
-  };
-}
-
-function mapCatalogProductToFavorite(t: Translator, product: CatalogProductListItem | CatalogProductDetail): FavoriteItem {
+function mapCatalogProduct(t: Translator, source: CatalogProductListItem | CatalogProductDetail, addedAt: string, locale: PublishedLocale): FavoriteView {
+  const product = resolveProductPresentation(source, locale);
   return {
     productId: product.id,
     slug: product.slug,
@@ -156,8 +131,27 @@ function mapCatalogProductToFavorite(t: Translator, product: CatalogProductListI
     metaLabel: getMetaLabel(product.category?.name as string | undefined),
     imageUrl: product.coverImage?.url ?? null,
     imageAlt: product.coverImage?.alt ?? product.title,
-    addedAt: new Date().toISOString(),
+    addedAt,
   };
+}
+
+/** The freshest data there is: the account's, then today's catalogue, then what was saved with the click. */
+function toItem(t: Translator, entry: FavoriteEntry, locale: PublishedLocale, current?: CatalogProductListItem | CatalogProductDetail | null): FavoriteItem {
+  const view = entry.account ? mapAccountFavorite(t, entry.account, locale)
+    : current ? mapCatalogProduct(t, current, entry.addedAt, locale) : mapLocalFavorite(t, entry);
+  return { ...view, entry, isUnavailable: !entry.account && (current === null || Boolean(entry.unavailableSince)) };
+}
+
+/** An unavailable product has no page to open. */
+function ProductLink({ item, className, children }: { item: FavoriteItem; className?: string; children: ReactNode }) {
+  return item.isUnavailable ? <span className={className}>{children}</span>
+    : <Link href={`/product/${item.slug}`} className={className}>{children}</Link>;
+}
+
+function ItemPrice({ item }: { item: FavoriteItem }) {
+  const { t } = useI18n();
+  if (item.isUnavailable) return <>{t('favorites.unavailable')}</>;
+  return <>{item.hasPriceRange ? t('shop.from') : ''}{formatPrice(item.price, item.currency)}</>;
 }
 
 function GridCard({
@@ -166,7 +160,7 @@ function GridCard({
   onAddToCart,
 }: {
   item: FavoriteItem;
-  onRemove: (productId: string) => void;
+  onRemove: (item: FavoriteItem) => void;
   onAddToCart: (item: FavoriteItem) => void;
 }) {
   const { locale, t, path } = useI18n();
@@ -174,7 +168,7 @@ function GridCard({
   return (
     <article className={s.card}>
       <div className={s.cardImageWrap}>
-        <Link href={`/product/${item.slug}`} className={s.cardLink}>
+        <ProductLink item={item} className={s.cardLink}>
           {item.imageUrl ? (
             <img
               src={resolveMediaUrl(item.imageUrl) || ''}
@@ -191,35 +185,34 @@ function GridCard({
               <span className={s.cardImageLabel}>{item.metaLabel || t('shop.figure_975')}</span>
             </div>
           )}
-        </Link>
+        </ProductLink>
 
         <button
           type="button"
           className={`${s.cardHeartBtn} ${s.isWished}`}
-          onClick={() => onRemove(item.productId)}
+          onClick={() => onRemove(item)}
           title={t('shop.removeFromFavorites')}
           aria-label={t('shop.removeFromFavorites')}
         >
           <IconHeart size={16} filled />
         </button>
 
-        <div className={s.cardActions}>
-          <button type="button" className={s.cardBtn} onClick={() => onAddToCart(item)}>
-            {t('shop.chooseAVariant')} </button>
-        </div>
+        {!item.isUnavailable && (
+          <div className={s.cardActions}>
+            <button type="button" className={s.cardBtn} onClick={() => onAddToCart(item)}>
+              {t('shop.chooseAVariant')} </button>
+          </div>
+        )}
       </div>
 
       <div className={s.cardBody}>
         <p className={s.cardSeries}>{item.series}</p>
         <h3 className={s.cardName}>
-          <Link href={`/product/${item.slug}`}>{item.name}</Link>
+          <ProductLink item={item}>{item.name}</ProductLink>
         </h3>
 
         <div className={s.cardMeta}>
-          <span className={s.cardPrice}>
-            {item.hasPriceRange ? t('shop.from') : ''}
-            {formatPrice(item.price, item.currency)}
-          </span>
+          <span className={s.cardPrice}><ItemPrice item={item} /></span>
           <span className={s.cardScale}>{item.metaLabel || t('shop.figure_975')}</span>
         </div>
 
@@ -237,7 +230,7 @@ function ListCard({
   onAddToCart,
 }: {
   item: FavoriteItem;
-  onRemove: (productId: string) => void;
+  onRemove: (item: FavoriteItem) => void;
   onAddToCart: (item: FavoriteItem) => void;
 }) {
   const { locale, t, path } = useI18n();
@@ -264,15 +257,12 @@ function ListCard({
         <div className={s.listCardTop}>
           <p className={s.listCardSeries}>{item.series}</p>
           <h3 className={s.listCardName}>
-            <Link href={`/product/${item.slug}`}>{item.name}</Link>
+            <ProductLink item={item}>{item.name}</ProductLink>
           </h3>
         </div>
 
         <div className={s.listCardBottom}>
-          <span className={s.listCardPrice}>
-            {item.hasPriceRange ? t('shop.from') : ''}
-            {formatPrice(item.price, item.currency)}
-          </span>
+          <span className={s.listCardPrice}><ItemPrice item={item} /></span>
           <div className={s.listCardMeta}>
             {item.metaLabel ? <span className={s.listCardScale}>{item.metaLabel}</span> : null}
           </div>
@@ -284,6 +274,7 @@ function ListCard({
           type="button"
           className={s.listCardActionBtn}
           onClick={() => onAddToCart(item)}
+          disabled={item.isUnavailable}
         >
           <span className={s.listCardActionIcon}>
             <IconCart size={16} />
@@ -293,7 +284,7 @@ function ListCard({
         <button
           type="button"
           className={`${s.listCardActionBtn} ${s.listCardActionBtnDanger}`}
-          onClick={() => onRemove(item.productId)}
+          onClick={() => onRemove(item)}
           title={t('shop.removeFromFavorites')}
           aria-label={t('shop.removeFromFavorites')}
         >
@@ -306,66 +297,91 @@ function ListCard({
   );
 }
 
+/** Says where the list on the screen comes from whenever that is not simply "from the server, just now". */
+function ListStatus() {
+  const { t } = useI18n();
+  const { mode, status, problem, items, waiting } = useFavorites();
+  const { endReason } = useAccountSession();
+  const [isRetrying, setIsRetrying] = useState(false);
+  const [isWaiting, setIsWaiting] = useState(false);
+  const hasWaiting = waiting > 0;
+
+  // An ordinary transfer after signing in takes a moment and needs no comment.
+  useEffect(() => {
+    if (!hasWaiting) { setIsWaiting(false); return; }
+    const timer = setTimeout(() => setIsWaiting(true), 1_500);
+    return () => clearTimeout(timer);
+  }, [hasWaiting]);
+
+  const sessionEnded = mode === 'guest' && endReason === 'expired';
+  // With nothing at all to show, the page explains the problem in place of the list.
+  const showProblem = problem !== null && (status === 'ready' || items.length > 0);
+  if (!sessionEnded && !showProblem && !isWaiting) return null;
+  return (
+    <div className={s.listStatus} role="status">
+      {sessionEnded && (
+        <p>{t('favorites.signInToSee')}{' '}
+          <Link href="/login?returnTo=%2Ffavorites%2F">{t('auth.signIn')}</Link></p>
+      )}
+      {showProblem && (
+        <p>{t(problem === 'offline' ? 'favorites.savedWhileOffline' : 'favorites.savedWhileFailing')}{' '}
+          <button
+            type="button"
+            disabled={isRetrying}
+            onClick={() => { setIsRetrying(true); void favorites.reload().finally(() => setIsRetrying(false)); }}
+          >
+            {t('shop.checkAgain')}
+          </button></p>
+      )}
+      {isWaiting && <p>{t('favorites.waiting', { count: waiting })}</p>}
+    </div>
+  );
+}
+
+/**
+ * Earlier releases saved favourites here for guests and for signed-in customers
+ * alike. Whose they are is unknown, so nothing moves without this confirmation.
+ */
+function RecoveryOffer() {
+  const { t } = useI18n();
+  const { recovery } = useFavorites();
+  const { user } = useAccountSession();
+  if (!recovery || !user) return null;
+  if (recovery.declined) {
+    return (
+      <div className={s.listStatus}>
+        <p>{t('favorites.recoveryDeclined', { count: recovery.count })}{' '}
+          <button type="button" onClick={() => favorites.recover()}>{t('favorites.recoveryAccept')}</button></p>
+      </div>
+    );
+  }
+  return (
+    <section className={s.recovery} aria-labelledby="favorites-recovery-title">
+      <h2 id="favorites-recovery-title" className={s.recoveryTitle}>{t('favorites.recoveryTitle')}</h2>
+      <p>{t('favorites.recoveryText', { count: recovery.count, account: user.email })}</p>
+      <div className={s.recoveryActions}>
+        <button type="button" className={s.emptyCta} onClick={() => favorites.recover()}>{t('favorites.recoveryAccept')}</button>
+        <button type="button" className={s.toolbarBtn} onClick={() => favorites.keepOnDevice()}>{t('favorites.recoveryDecline')}</button>
+      </div>
+    </section>
+  );
+}
+
 export default function FavoritesPage() {
   const { locale, t, path } = useI18n();
 
   const router = useRouter();
-  const [items, setItems] = useState<FavoriteItem[]>([]);
+  const { mode, status, problem, items: entries, ids: favoriteIds } = useFavorites();
+  const current = useCurrentProducts(mode === 'guest' ? entries : NO_ENTRIES, locale);
+  const items = useMemo(
+    () => entries.map((entry) => toItem(t, entry, locale, current.get(entry.productId))),
+    [entries, current, locale],
+  );
   const [view, setView] = useState<ViewMode>('grid');
   const [sort, setSort] = useState<SortKey>('added');
-  const [toast, setToast] = useState<string | null>(null);
-  const [sourceMode, setSourceMode] = useState<SourceMode>('loading');
-  const [isLoading, setIsLoading] = useState(true);
+  const [isClearing, setIsClearing] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
   const [suggestions, setSuggestions] = useState<CatalogProductListItem[]>([]);
-  const [pendingSuggestionIds, setPendingSuggestionIds] = useState<Set<string>>(new Set());
-
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    window.setTimeout(() => setToast(null), 3000);
-  }, []);
-
-  const loadGuestFavorites = useCallback(async () => {
-    const snapshots = readFavorites();
-    // Old snapshots retain their source text. Resolve current presentation at
-    // display without mutating storage, IDs, or historical addedAt values.
-    const resolved = snapshots.map(item => mapGuestFavorite(t, item));
-    const queue = snapshots.map((item, index) => ({ item, index }));
-    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
-      while (queue.length) {
-        const { item, index } = queue.shift()!;
-        try {
-          const source = await getCatalogProductBySlug(item.slug);
-          if (source.id !== item.productId) continue;
-          const product = resolveProductPresentation(source, locale);
-          resolved[index] = { ...mapCatalogProductToFavorite(t, product), addedAt: item.addedAt };
-        } catch { /* Offline or unpublished products retain their source snapshot. */ }
-      }
-    }));
-    // Ignore an in-flight result if the customer removed/added a favorite.
-    if (JSON.stringify(readFavorites()) === JSON.stringify(snapshots)) setItems(resolved);
-  }, [locale]);
-
-  const loadFavorites = useCallback(async () => {
-    try {
-      const response = await getAccountFavorites();
-      setItems(response.items.map((item) => mapAccountFavorite(t, item, locale)));
-      setSourceMode('account');
-    } catch (error) {
-      if (!isAuthError(error)) {
-        console.error(error);
-      }
-
-      setItems(readFavorites().map((item) => mapGuestFavorite(t, item)));
-      setSourceMode('guest');
-      await loadGuestFavorites();
-    } finally {
-      setIsLoading(false);
-    }
-  }, [locale, loadGuestFavorites]);
-
-  useEffect(() => {
-    void loadFavorites();
-  }, [loadFavorites]);
 
   useEffect(() => {
     let active = true;
@@ -384,15 +400,6 @@ export default function FavoritesPage() {
     };
   }, [locale]);
 
-  useEffect(() => {
-    if (sourceMode !== 'guest') return;
-
-    return subscribeToFavoritesChange(() => {
-      setItems(readFavorites().map((item) => mapGuestFavorite(t, item)));
-      void loadGuestFavorites();
-    });
-  }, [sourceMode, loadGuestFavorites]);
-
   const sorted = useMemo(() => {
     const arr = [...items];
 
@@ -404,8 +411,7 @@ export default function FavoritesPage() {
     return arr;
   }, [items, sort, locale]);
 
-  const totalPrice = items.reduce((acc, item) => acc + item.price, 0);
-  const favoriteIds = new Set(items.map((item) => item.productId));
+  const totalPrice = items.reduce((acc, item) => acc + (item.isUnavailable ? 0 : item.price), 0);
 
   const visibleSuggestions = useMemo(() => {
     return suggestions
@@ -417,82 +423,28 @@ export default function FavoritesPage() {
     router.push(`/product/${encodeURIComponent(item.slug)}/`);
   }
 
-  async function handleRemove(productId: string) {
-    const current = [...items];
-    const item = current.find((entry) => entry.productId === productId);
-    if (!item) return;
-
-    setItems((prev) => prev.filter((entry) => entry.productId !== productId));
-
-    try {
-      if (sourceMode === 'account') {
-        await removeAccountFavorite(productId);
-      } else {
-        removeFavorite(productId);
-      }
-
-      showToast(t('shop.valueRemovedFromFavorites', { value1: item.name }));
-    } catch (error) {
-      console.error(error);
-      setItems(current);
-      showToast(t('shop.weCouldnTUpdateYourFavorites'));
+  // The store reports failures itself, wherever the customer is by then.
+  async function handleRemove(item: FavoriteItem) {
+    if (await favorites.set(item.entry, false, item.name)) {
+      notices.show({ tone: 'success', text: [{ key: 'shop.valueRemovedFromFavorites', values: { value1: item.name } }] });
     }
   }
 
   async function handleClearAll() {
-    const current = [...items];
-    setItems([]);
+    setIsClearing(true);
+    await favorites.clear();
+    setIsClearing(false);
+  }
 
-    try {
-      if (sourceMode === 'account') {
-        await Promise.all(current.map((item) => removeAccountFavorite(item.productId)));
-      } else {
-        clearFavorites();
-      }
-
-      showToast(t('shop.yourFavoritesHaveBeenCleared'));
-    } catch (error) {
-      console.error(error);
-      setItems(current);
-      showToast(t('shop.weCouldnTClearYourFavorites'));
+  async function handleAddSuggestion(product: CatalogProductListItem) {
+    if (await favorites.set(toFavorite(product), true, product.title)) {
+      notices.show({ tone: 'success', text: [{ key: 'shop.valueAddedToFavorites', values: { value1: product.title } }] });
     }
   }
 
-  async function handleToggleSuggestion(product: CatalogProductListItem) {
-    const alreadyFavorite = items.some((item) => item.productId === product.id);
-
-    if (alreadyFavorite) {
-      await handleRemove(product.id);
-      return;
-    }
-
-    setPendingSuggestionIds((prev) => {
-      const next = new Set(prev);
-      next.add(product.id);
-      return next;
-    });
-
-    try {
-      if (sourceMode === 'account') {
-        await addAccountFavorite(product.id);
-        setItems((prev) => [mapCatalogProductToFavorite(t, product), ...prev]);
-      } else {
-        addFavorite(buildGuestFavoriteSnapshot(t, product));
-        setItems(readFavorites().map((item) => mapGuestFavorite(t, item)));
-        await loadGuestFavorites();
-      }
-
-      showToast(t('shop.valueAddedToFavorites', { value1: product.title }));
-    } catch (error) {
-      console.error(error);
-      showToast(t('shop.weCouldnTAddThisProductTo'));
-    } finally {
-      setPendingSuggestionIds((prev) => {
-        const next = new Set(prev);
-        next.delete(product.id);
-        return next;
-      });
-    }
+  function handleRetry() {
+    setIsRetrying(true);
+    void favorites.reload().finally(() => setIsRetrying(false));
   }
 
   return (
@@ -525,7 +477,7 @@ export default function FavoritesPage() {
         </div>
       </header>
 
-      {!isLoading && items.length > 0 && (
+      {items.length > 0 && (
         <div className={s.toolbar} role="toolbar" aria-label={t('shop.manageFavorites')}>
           <div className={s.toolbarInner}>
             <div className={s.toolbarLeft}>
@@ -575,17 +527,20 @@ export default function FavoritesPage() {
               <button
                 type="button"
                 className={`${s.toolbarBtn} ${s.toolbarBtnDanger}`}
-                onClick={handleClearAll}
+                onClick={() => void handleClearAll()}
+                disabled={isClearing}
               >
                 <IconTrash size={13} />
-                {t('shop.clearAll')} </button>
+                {isClearing ? t('favorites.clearing') : t('shop.clearAll')} </button>
             </div>
           </div>
         </div>
       )}
 
       <main className={s.main}>
-        {isLoading ? (
+        <ListStatus />
+        <RecoveryOffer />
+        {items.length === 0 && status === 'loading' ? (
           <div className={s.emptyState} role="status" aria-live="polite">
             <div className={s.emptyIllustration} aria-hidden="true">
               <div className={s.emptyCircle}>
@@ -596,6 +551,23 @@ export default function FavoritesPage() {
             </div>
             <span className={s.emptyJp}>{t('shop.loading_1010')}</span>
             <h2 className={s.emptyTitle}>{t('shop.loadingFavorites')}</h2>
+          </div>
+        ) : items.length === 0 && status === 'unavailable' ? (
+          <div className={s.emptyState} role="status" aria-live="polite">
+            <div className={s.emptyIllustration} aria-hidden="true">
+              <div className={s.emptyCircle}>
+                <IconHeart size={56} strokeWidth={1} />
+              </div>
+              <div className={s.emptyDot} />
+              <div className={s.emptyDot} />
+            </div>
+            <h2 className={s.emptyTitle}>
+              {t(problem === 'offline' ? 'favorites.offlineTitle' : 'favorites.failedTitle')}
+            </h2>
+            <p className={s.emptyText}>
+              {t(problem === 'offline' ? 'favorites.offlineText' : 'favorites.failedText')} </p>
+            <button type="button" className={s.emptyCta} onClick={handleRetry} disabled={isRetrying}>
+              {t('shop.checkAgain')} </button>
           </div>
         ) : items.length === 0 ? (
           <div className={s.emptyState} role="status" aria-live="polite">
@@ -621,7 +593,7 @@ export default function FavoritesPage() {
               <div key={item.productId} role="listitem">
                 <GridCard
                   item={item}
-                  onRemove={(productId) => void handleRemove(productId)}
+                  onRemove={(favorite) => void handleRemove(favorite)}
                   onAddToCart={handleAddToCart}
                 />
               </div>
@@ -633,7 +605,7 @@ export default function FavoritesPage() {
               <div key={item.productId} role="listitem">
                 <ListCard
                   item={item}
-                  onRemove={(productId) => void handleRemove(productId)}
+                  onRemove={(favorite) => void handleRemove(favorite)}
                   onAddToCart={handleAddToCart}
                 />
               </div>
@@ -700,16 +672,11 @@ export default function FavoritesPage() {
                       <button
                         type="button"
                         className={s.suggestCardWishBtn}
-                        onClick={() => void handleToggleSuggestion(item)}
-                        disabled={pendingSuggestionIds.has(item.id)}
+                        onClick={() => void handleAddSuggestion(item)}
                         title={t('shop.saveToFavorites')}
                         aria-label={t('shop.saveToFavorites')}
                       >
-                        {pendingSuggestionIds.has(item.id) ? (
-                          '…'
-                        ) : (
-                          <IconHeart size={14} />
-                        )}
+                        <IconHeart size={14} />
                       </button>
                     </div>
                   </div>
@@ -749,13 +716,6 @@ export default function FavoritesPage() {
               <p>{t('shop.chooseAVariantAndColorOnEach')}</p>
             </div>
           </div>
-        </div>
-      )}
-
-      {toast && (
-        <div className={s.toast} role="alert" aria-live="assertive">
-          <span className={s.toastIcon}>✓</span>
-          {toast}
         </div>
       )}
     </div>

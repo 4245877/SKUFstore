@@ -10,11 +10,13 @@ import { IconCart } from "../../../components/icons";
 
 import { useRouter } from '../../../i18n/navigation';
 
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import {
 
   createOrder,
+
+  isAuthError,
 
   resolveMediaUrl,
 
@@ -49,11 +51,14 @@ import {
 } from "../../../lib/demo-store";
 
 import ApiAssistance from '../../../components/catalog/ApiAssistance';
+import { accountSession } from "../../../lib/account-session";
+import { clearOrderAttempt, hasUnresolvedOrder, orderFailureKind } from "../../../lib/order-attempt";
 import { useCartQuote } from "../../../lib/use-cart-quote";
 
 import { cartOrderItems, orderCartItems } from "../../../lib/cart-lines";
 import { readCheckoutDraft, saveCheckoutDraft, clearCheckoutDraft } from "../../../lib/checkout-draft";
 
+import CheckoutProblem, { type Problem } from "./CheckoutProblem";
 import { NovaPoshtaPicker } from "./NovaPoshtaPicker";
 
 import styles from "./CheckoutPage.module.css";
@@ -267,7 +272,11 @@ export default function CheckoutPage() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // A second click can arrive before the disabled button is rendered.
+
+  const isSending = useRef(false);
+
+  const [problem, setProblem] = useState<Problem | null>(null);
 
   useEffect(() => {
 
@@ -300,6 +309,24 @@ export default function CheckoutPage() {
 
   const itemsCount = getCartItemsCount(items);
 
+  const pricedCart = JSON.stringify([cartItems, form.deliveryMethod]);
+
+  const shownProblem = currentProblem();
+
+  function currentProblem(): Problem | null {
+
+    if (!isReady || isSubmitting) return null;
+
+    // The old total is only worth comparing for the same cart and delivery.
+
+    if (problem && (problem.kind !== 'price-changed' || problem.cart === pricedCart)) return problem;
+
+    // An attempt without an answer stays open until the API settles it, also after a reload.
+
+    return hasUnresolvedOrder() ? { kind: 'unknown' } : null;
+
+  }
+
   const selectedDelivery = DELIVERY_OPTIONS(t).find(
 
     (option) => option.value === form.deliveryMethod,
@@ -322,7 +349,9 @@ export default function CheckoutPage() {
 
     }));
 
-    setErrorMessage(null);
+    // Editing the form can fix a refusal, but not change an order that was placed or repriced.
+
+    setProblem((current) => (current?.kind === 'price-changed' || current?.kind === 'already-placed' ? current : null));
 
   }
 
@@ -330,21 +359,23 @@ export default function CheckoutPage() {
 
     event.preventDefault();
 
-    if (!quote || isSubmitting) return;
+    if (!quote || isSending.current) return;
 
     const validationError = validateForm(t, form, items);
 
     if (validationError) {
 
-      setErrorMessage(validationError);
+      setProblem({ kind: 'invalid', message: validationError });
 
       return;
 
     }
 
+    isSending.current = true;
+
     setIsSubmitting(true);
 
-    setErrorMessage(null);
+    setProblem(null);
 
     const normalizedCustomer: CheckoutFormValues = {
 
@@ -366,9 +397,11 @@ export default function CheckoutPage() {
 
     };
 
+    let order: OrderRecord;
+
     try {
 
-      const response = await createOrder({
+      ({ order } = await createOrder({
 
         fullName: normalizedCustomer.fullName,
 
@@ -392,41 +425,69 @@ export default function CheckoutPage() {
 
         quoteToken: quote.quoteToken,
 
-      });
-
-      const storedOrder = toStoredOrder(
-
-        response.order,
-
-        normalizedCustomer,
-
-      );
-
-      clearCheckoutDraft();
-
-      writeLastOrder(storedOrder);
-
-      clearCart();
-
-      const search = new URLSearchParams({
-
-        id: response.order.id,
-
-        order: response.order.number,
-
-      });
-
-      router.push(`/checkout/success/?${search.toString()}`);
+      }));
 
     } catch (error) {
 
-      setErrorMessage(getErrorMessage(t, error));
+      const kind = orderFailureKind(error);
 
-      if ((error as { status?: number }).status === 409) pricing.refresh();
+      // The whole site has to learn that the session is over.
+
+      if (isAuthError(error)) void accountSession.refresh();
+
+      if (kind === 'price-changed') {
+
+        setProblem({ kind, before: quote.total, cart: pricedCart });
+
+        pricing.refresh();
+
+      } else if (kind === 'already-placed') {
+
+        setProblem({ kind });
+
+      } else if (kind === 'refused' && isAuthError(error)) {
+
+        setProblem({ kind: 'session-ended' });
+
+      } else {
+
+        setProblem({ kind, message: getErrorMessage(t, error) });
+
+      }
+
+      isSending.current = false;
 
       setIsSubmitting(false);
 
+      return;
+
     }
+
+    // The order exists: from here on nothing may be reported as a failed checkout.
+
+    const storedOrder = toStoredOrder(
+
+      order,
+
+      normalizedCustomer,
+
+    );
+
+    clearCheckoutDraft();
+
+    writeLastOrder(storedOrder);
+
+    clearCart();
+
+    const search = new URLSearchParams({
+
+      id: order.id,
+
+      order: order.number,
+
+    });
+
+    router.push(`/checkout/success/?${search.toString()}`);
 
   }
 
@@ -1020,18 +1081,21 @@ export default function CheckoutPage() {
 
               </div>
 
-              {pricing.message ? <p role="status">{pricing.message}</p> : null}
+              {pricing.message && !(shownProblem?.kind === 'price-changed' && quote) ? <p className={styles.priceNote} role="status">{pricing.message}</p> : null}
 
               {pricing.error ? <ApiAssistance context="quote" onRetry={pricing.refresh} /> : null}
 
-              {errorMessage ? (
+              {shownProblem ? (
 
-                <div className={styles.errorBox} role="alert">
+                <CheckoutProblem
 
-                  {errorMessage}
-                  <ApiAssistance context="submit" />
+                  problem={shownProblem}
 
-                </div>
+                  quote={quote}
+
+                  onPlaceAnother={() => { clearOrderAttempt(); setProblem(null); }}
+
+                />
 
               ) : null}
 
@@ -1041,7 +1105,7 @@ export default function CheckoutPage() {
 
                 className={styles.submitButton}
 
-                disabled={isSubmitting || !quote}
+                disabled={isSubmitting || !quote || shownProblem?.kind === 'already-placed'}
 
               >
 
@@ -1049,7 +1113,11 @@ export default function CheckoutPage() {
 
                   ? t('shop.creatingOrder')
 
-                  : t('shop.confirmOrder')}
+                  : shownProblem?.kind === 'price-changed' && quote
+
+                    ? t('checkout.confirmTotal', { total: formatPrice(quote.total, quote.currency) })
+
+                    : t('shop.confirmOrder')}
 
               </button>
 
