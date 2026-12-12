@@ -30,7 +30,9 @@ const proxy = await startProxy();
 proxy.reset(`10.255.${randomInt(0, 255)}.${randomInt(1, 255)}`); // the build
 const root = path.resolve(process.env.FULLSTACK_EXPORT_ROOT || await buildExport());
 const site = await startSite(root);
-const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE });
+// No other host can be found: a sign-in that went past the imitated Google would fail, not reach the real one.
+const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE,
+  args: ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1'] });
 
 // The API limits requests per client address. Every scenario is a new client, and
 // every run has a network of its own: the limits of the previous one may still count.
@@ -811,6 +813,77 @@ scenario('auth-nav-sign-out', 'AUTH-NAV-02, AUTH-01', 'Signing out is never mist
   answer.release();
   await tab.waitForPath('/'); await tab.expectNotice('auth.signedOutEverywhere'); await tab.expectSignedIn(false);
 }, { refusals: [401] });
+
+for (const [locale, browserLocale] of [['en', 'uk'], ['uk', 'en']]) {
+  scenario(`auth-nav-google-cancelled-${locale}`, 'AUTH-NAV-03', `Cancelling Google sign-in keeps the language of the site, whatever the browser speaks (${locale})`, async ({ open }) => {
+    const user = await newCustomer();
+    const { tab } = await open({ locale, browserLocale });
+    const back = new URL(tab.url(SETTINGS)).pathname;
+    await tab.goto(SETTINGS); await tab.expectSignInForm(SETTINGS);
+    await tab.openGoogle(); await tab.answerGoogle('deny');
+    await tab.expectSignInForm(back); await tab.expectSignInProblem('auth.signInWasCancelled');
+    await tab.submitLogin(user); await tab.expectAddress(SETTINGS); await expectAccountPage(tab, user);
+    assert.equal(await tab.page.locator('html').getAttribute('lang'), locale);
+    await tab.follow('/profile/'); await tab.waitForPath('/profile/'); await expectAccountPage(tab, user);
+  });
+}
+
+scenario('auth-nav-google-order', 'AUTH-NAV-01, AUTH-NAV-03', 'A link to an order survives a cancelled Google sign-in as well', async ({ open }) => {
+  const { user, orders: [order] } = await customerWithOrders(open, product(13));
+  const { tab } = await open({ locale: 'en', browserLocale: 'uk' });
+  const address = `/profile/orders/details/?id=${order.id}&tag=a%2Fb%20c#items`;
+  await tab.goto(address); await tab.expectSignInForm(address);
+  await tab.openGoogle(); await tab.answerGoogle('deny');
+  await tab.expectSignInForm(`/en${address}`); await tab.expectSignInProblem('auth.signInWasCancelled');
+  await tab.submitLogin(user); await expectOrder(tab, order, product(13)); await tab.expectAddress(address);
+});
+
+scenario('auth-nav-google-again', 'AUTH-NAV-03', 'After a cancelled or refused Google sign-in the next attempt ends on the page the customer wanted', async ({ open }) => {
+  const key = randomUUID().slice(0, 8);
+  const google = { sub: `stand-${key}`, email: `google-${key}@stand.test`, email_verified: true, given_name: 'Google', family_name: key };
+  const { tab } = await open({ locale: 'en', browserLocale: 'uk' });
+  await tab.goto('/register/'); await tab.openGoogle(); await tab.answerGoogle('deny');
+  await tab.expectSignInForm('/en/profile'); await tab.expectSignInProblem('auth.signInWasCancelled');
+  await tab.goto(SETTINGS); await tab.expectSignInForm(SETTINGS);
+  await tab.openGoogle(); await tab.answerGoogle('deny'); await tab.expectSignInForm(`/en${SETTINGS}`);
+  await control('google/profile', google);
+  await tab.openGoogle(); await tab.answerGoogle('allow');
+  await tab.waitForPath(SETTINGS); await expectAccountPage(tab, google); await tab.expectSignedIn(true);
+  // An address that already has a password is never linked silently. This refusal keeps the language too.
+  const user = await newCustomer();
+  const { tab: other } = await open({ locale: 'en', browserLocale: 'uk' });
+  await control('google/profile', { ...google, sub: `other-${key}`, email: user.email });
+  await other.goto(SETTINGS); await other.expectSignInForm(SETTINGS);
+  await other.openGoogle(); await other.answerGoogle('allow');
+  await other.expectSignInForm(`/en${SETTINGS}`); await other.expectSignInProblem('auth.accountLinkRequiresSignIn'); await other.expectSignedIn(false);
+  await other.submitLogin(user); await other.expectAddress(SETTINGS); await expectAccountPage(other, user);
+});
+
+scenario('auth-nav-google-late', 'AUTH-NAV-03', 'A quarter of an hour on Google’s page costs the attempt, not the language or the way back', async ({ open }) => {
+  const device = await open({ locale: 'en', browserLocale: 'uk' });
+  const { tab } = device;
+  await tab.goto(SETTINGS); await tab.expectSignInForm(SETTINGS);
+  for (const [answer, problem] of [['deny', 'auth.signInWasCancelled'], ['allow', 'auth.yourSignInSessionExpiredOrWas']]) {
+    await tab.openGoogle(); await device.passTime(15);
+    assert.ok(!(await device.cookies()).includes('oauth_state'), 'The attempt itself must have expired');
+    await tab.answerGoogle(answer);
+    await tab.expectSignInForm(`/en${SETTINGS}`); await tab.expectSignInProblem(problem); await tab.expectSignedIn(false);
+  }
+  assert.ok(!(await device.cookies()).includes('__Host-access_token'), 'A late consent signs nobody in');
+});
+
+scenario('auth-nav-return-address', 'AUTH-NAV-01, AUTH-NAV-03', 'Without a usable way back the customer stays in the shop, in their language and signed in', async ({ open }) => {
+  const user = await newCustomer();
+  for (const returnTo of [null, 'https://evil.example/', '//evil.example/', '/\\evil.example/', '/de/profile/', '/profile/%E0%A4%A']) {
+    newAddress();
+    const { tab } = await open({ locale: 'en', browserLocale: 'uk' });
+    await tab.goto(returnTo === null ? '/login/' : `/login/?returnTo=${encodeURIComponent(returnTo)}`);
+    await tab.openGoogle(); await tab.answerGoogle('deny');
+    await tab.expectSignInForm('/en/profile'); await tab.expectSignInProblem('auth.signInWasCancelled');
+    await tab.goto(returnTo === null ? '/login/' : `/login/?returnTo=${encodeURIComponent(returnTo)}`);
+    await tab.submitLogin(user); await tab.expectAddress('/profile/'); await expectAccountPage(tab, user);
+  }
+});
 
 // ── CAT-01 ───────────────────────────────────────────────────────────────────
 

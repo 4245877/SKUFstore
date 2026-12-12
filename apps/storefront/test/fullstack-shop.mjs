@@ -30,9 +30,10 @@ export class Device {
     this.context = context; this.locale = locale; this.t = getTranslator(locale);
     this.pageErrors = []; this.consoleErrors = []; this.missing = [];
   }
-  static async open(browser, { locale = 'uk', viewport = DESKTOP } = {}) {
+  /** `locale` is the language chosen on the site; `browserLocale` is the browser's own, which the site must not follow. */
+  static async open(browser, { locale = 'uk', browserLocale = locale, viewport = DESKTOP } = {}) {
     const mobile = viewport === MOBILE;
-    const context = await browser.newContext({ locale: locale === 'en' ? 'en-US' : 'uk-UA', viewport, hasTouch: mobile, isMobile: mobile });
+    const context = await browser.newContext({ locale: browserLocale === 'en' ? 'en-US' : 'uk-UA', viewport, hasTouch: mobile, isMobile: mobile });
     const device = new Device(context, locale);
     device.tab = await device.newTab();
     return device;
@@ -46,6 +47,11 @@ export class Device {
     return new Tab(this, page);
   }
   cookies() { return this.context.cookies().then(cookies => cookies.map(cookie => cookie.name)); }
+  /** Leaves the browser with the cookies it will still have after so many minutes. */
+  async passTime(minutes) {
+    const then = Date.now() / 1000 + minutes * 60;
+    for (const { name, expires } of await this.context.cookies()) if (expires !== -1 && expires < then) await this.context.clearCookies({ name });
+  }
 }
 
 export class Tab {
@@ -174,6 +180,10 @@ export class Tab {
     const shown = await this.page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('input')].map(field => field.value)].join('\n'));
     for (const secret of [user.email, user.lastName]) assert.ok(!shown.includes(secret), `The page still shows "${secret}"`);
   }
+  /** Goes to the imitated Google and gives it one of its two answers: `allow` or `deny`. */
+  async openGoogle() { await this.page.getByRole('button', { name: /Google/ }).click(); await this.page.waitForURL('**/google-consent?**'); }
+  answerGoogle(answer) { return this.page.locator(`#${answer}`).click(); }
+  expectSignInProblem(key) { return this.page.getByRole('alert').filter({ hasText: this.t(key) }).waitFor(); }
 
   // Checkout
   async fillCart(product, quantity = 1) {

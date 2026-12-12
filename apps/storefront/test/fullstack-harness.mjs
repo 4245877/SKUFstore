@@ -21,6 +21,10 @@ export const ports = {
 // such a cookie over plain HTTP only from localhost.
 export const siteOrigin = `http://localhost:${ports.site}`;
 export const apiOrigin = `http://localhost:${ports.proxy}`;
+// The proxy plays Google's consent page under its other name: to the browser it is
+// another site, as Google is. Nobody but this process is ever asked to sign in.
+const GOOGLE = 'https://accounts.google.com/';
+const googleOrigin = `http://127.0.0.1:${ports.proxy}`;
 
 // Chromium silently repeats a request, POST included, when a reused connection dies
 // before the answer. One connection per request keeps a lost answer lost.
@@ -65,6 +69,15 @@ export async function startSite(root) {
   return Object.assign(site, { close: () => close(server) });
 }
 
+/** What Google shows, reduced to its two answers. The addresses are those the API has asked for. */
+function consentPage(query) {
+  const link = (id, answer) => {
+    const back = new URLSearchParams({ ...answer, state: query.get('state') });
+    return `<a id="${id}" href="${query.get('redirect_uri')}?${back.toString().replaceAll('&', '&amp;')}">${id}</a>`;
+  };
+  return `<!doctype html><title>Google</title>${link('deny', { error: 'access_denied' })} ${link('allow', { code: 'stand-code' })}`;
+}
+
 /**
  * Forwards to the real API and records every call. `fail()` adds a rule for the
  * next matching requests; the browser sees a genuine network effect:
@@ -90,6 +103,7 @@ export async function startProxy() {
       idempotencyKey: request.headers['idempotency-key'] ?? null, body: body.toString('utf8'), at: Date.now(), status: null };
     proxy.calls.push(call);
     if (proxy.offline) { call.status = 'offline'; proxy.brokeConnections = true; request.socket.destroy(); return; }
+    if (url.pathname === '/google-consent') { response.writeHead(200, { ...FRESH, 'Content-Type': 'text/html' }).end(consentPage(url.searchParams)); return; }
     // Delivery directories would make the stand call outside providers.
     if (/^\/api\/(nova-poshta|shipping\/(nova|ukr))/.test(url.pathname)) { answer(request, response, 503, { error: 'DIRECTORY_DISABLED' }); call.status = 503; return; }
 
@@ -103,6 +117,7 @@ export async function startProxy() {
 
     const { statusCode, headers, payload } = await forward(request, body);
     call.status = statusCode;
+    if (headers.location?.startsWith(GOOGLE)) headers.location = `${googleOrigin}/google-consent${new URL(headers.location).search}`;
     if (statusCode >= 400) proxy.refusals.push(call);
     if (rule?.action === 'lose') { call.status = `lost ${statusCode}`; request.socket.destroy(); return; }
     if (rule?.action === 'hold') await rule.released;
