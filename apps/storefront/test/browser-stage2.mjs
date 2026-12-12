@@ -33,7 +33,14 @@ let quoteCalls = [];
 let failNextCreate = true;
 const base = process.env.SMOKE_BASE || 'http://127.0.0.1:54332';
 assert.equal(new URL(base).hostname, '127.0.0.1', 'fixture checkout smoke must run only on a local static server');
+// The API's side of the account: the session cookie, the saved favourites, and every
+// request for account data that came without a session (there must be none).
 let authenticated = false;
+let sessionAnswer = Promise.resolve();
+let accountFavorites = [];
+let favoritePosts = 0;
+const guestAccountRequests = [];
+const oauthReturnPaths = [];
 let savedOrder;
 const fixtureUser = { id: 'smoke-user', firstName: 'Test', lastName: 'Buyer', email: 'buyer@example.invalid', phone: '+380501112233', username: 'smoke', role: 'USER', createdAt: '2026-09-16T12:00:00.000Z' };
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE });
@@ -75,6 +82,38 @@ async function visit(route) {
   await settleNetwork();
   assert.equal(await page.locator('html').getAttribute('lang'), routeLocale);
   assert.equal(new URL(page.url()).pathname, new URL(base + localized(route)).pathname);
+}
+/** What an informational page owes its language: a heading, no Ukrainian on English pages, links inside the locale. */
+async function expectLocalizedPage(route) {
+  assert.ok(await page.locator('h1').count(), 'Missing page heading ' + route);
+  if (routeLocale === 'en') assert.doesNotMatch(await page.evaluate(() => { const copy = document.body.cloneNode(true); copy.querySelectorAll('header, footer, [role=dialog], script, style').forEach(node => node.remove()); return copy.textContent; }), /[\u0400-\u04FF]/u, 'Untranslated general page ' + route);
+  const links = await page.locator('a[href^="/"]').evaluateAll(nodes => nodes.filter(n => !n.closest('header,footer,[role=dialog]')).map(n => n.getAttribute('href')));
+  assert.ok(links.every(href => routeLocale === 'en' ? href.startsWith('/en/') : !href.startsWith('/en/')), 'General-page link leaves current locale ' + route);
+}
+/** An account page opened without a session: closed until the API answers, then the sign-in form in the same language. */
+async function expectSignInInsteadOf(route) {
+  await settleNetwork();
+  let answer;
+  sessionAnswer = new Promise(resolve => { answer = resolve; });
+  const response = await page.goto(base + localized(route));
+  assert.equal(response.status(), 200, route);
+  await page.locator('main').getByText(t('account.checkingSignIn'), { exact: true }).waitFor();
+  assert.equal(await page.locator('main h1').count(), 0, 'An account page must stay closed until the API has answered ' + route);
+  answer();
+  await page.waitForURL(u => u.pathname === localized('/login/'));
+  await settleNetwork();
+  const returnTo = new URL(page.url()).searchParams.get('returnTo');
+  // Only the page is compared: the ?id= of an order link is not carried through the sign-in form.
+  assert.equal(new URL(returnTo, base).pathname, new URL(route, base).pathname, 'The sign-in form must know the way back to ' + route);
+  assert.equal(await page.locator('html').getAttribute('lang'), routeLocale);
+  await page.locator('form input[name="password"]').waitFor();
+  await expectLocalizedPage('/login/');
+  assert.ok(!(await page.locator('body').innerText()).includes(fixtureUser.email), 'Nothing of the account may stay on the screen');
+}
+async function submitLogin() {
+  await page.locator('input[name="email"]').fill('buyer@example.invalid');
+  await page.locator('input[name="password"]').fill('fixture-password');
+  await page.locator('form:has(input[name="email"]) button[type="submit"]').click();
 }
 async function capture(label) {
   await settleNetwork();
@@ -135,14 +174,28 @@ await context.route('**/*', async (route) => {
     if (loginFailure) return json({ error: 'INVALID_CREDENTIALS', message: 'Backend source-language message must not leak' }, 401);
     authenticated = true; return json({ user: fixtureUser });
   }
+  // A navigation answered with 204 leaves the sign-in page where it is.
+  if (path === '/api/auth/oauth/google/start') { oauthReturnPaths.push(url.searchParams.get('returnTo')); return route.fulfill({ status: 204 }); }
   if (path === '/api/auth/register/request-code') { authCalls.push({ path, body: route.request().postDataJSON() }); return json({ ok: true }); }
   if (path === '/api/auth/register') {
     const body = route.request().postDataJSON(); authCalls.push({ path, body });
     if (registerFailure) return json({ error: 'INVALID_VERIFICATION_CODE', message: 'Backend source-language message must not leak' }, 400);
-    authenticated = true; return json({ user: fixtureUser });
+    authenticated = true; return json({ user: fixtureUser }, 201);
   }
-  if (path === '/api/account/profile' && authenticated) { const body = route.request().postDataJSON(); authCalls.push({ path, body }); return json({ user: { ...fixtureUser, ...body } }); }
-  if (path === '/api/account/favorites' && authenticated) return json({ items: [] });
+  // The API tells a guest 401 on /auth/me and on every account route, never 200 without a user.
+  if (path === '/api/auth/me') { await sessionAnswer; return authenticated ? json({ user: fixtureUser }) : json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401); }
+  if (/^\/api\/(account|orders\/my)(\/|$)/.test(path) && !authenticated) {
+    guestAccountRequests.push(route.request().method() + ' ' + path);
+    return json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
+  }
+  if (path === '/api/account/profile') { const body = route.request().postDataJSON(); authCalls.push({ path, body }); return json({ user: { ...fixtureUser, ...body } }); }
+  if (path === '/api/account/favorites') return json({ items: accountFavorites });
+  if (path === '/api/account/favorites/' + product.id && route.request().method() === 'POST') {
+    favoritePosts += 1;
+    const item = { ...product, id: 'smoke-favorite', productId: product.id, createdAt: '2026-09-16T12:00:00.000Z' };
+    accountFavorites = [item];
+    return json({ wished: true, item });
+  }
   if (path === '/api/np/warehouses' || path.includes('/nova-poshta/')) return json({ items: [] });
   if (path === '/api/orders') {
     const body = route.request().postDataJSON();
@@ -157,22 +210,19 @@ await context.route('**/*', async (route) => {
       items: quote.items.map((item, index) => ({ ...item, id: `line-${index}`, slug: product.slug, name: item.title, subtitle: item.variantName, price: item.unitPrice, quantity: item.qty })) };
     return json({ order: savedOrder }, 201);
   }
-  if (path === '/api/auth/me') return json({ user: authenticated ? fixtureUser : null });
-  if (authenticated && path === '/api/orders/my') return json({ items: savedOrder ? [savedOrder] : [], meta: { page: 1, pageCount: 1, total: 1 } });
-  if (authenticated && path === '/api/orders/my/browser-order') return json({ order: savedOrder });
-  if (path.includes('/auth/') || path.includes('/account/')) return json({ error: 'UNAUTHORIZED' }, 401);
+  if (path === '/api/orders/my') return json({ items: savedOrder ? [savedOrder] : [], meta: { page: 1, pageCount: 1, total: 1 } });
+  if (path === '/api/orders/my/browser-order') return json({ order: savedOrder });
   if (path.includes('/analytics')) return json({ ok: true });
   throw new Error('Unexpected API request: ' + route.request().method() + ' ' + path);
 });
 try {
-  for (const route of ['/contacts/', '/delivery/', '/payment/', '/returns/', '/privacy/', '/terms/', '/faq/', '/user-data-deletion/', '/forgot-password/', '/profile/addresses/', '/checkout/failed/']) {
+  for (const route of ['/contacts/', '/delivery/', '/payment/', '/returns/', '/privacy/', '/terms/', '/faq/', '/user-data-deletion/', '/forgot-password/', '/checkout/failed/']) {
     await visit(route);
-    assert.ok(await page.locator('h1').count(), 'Missing page heading ' + route);
-    if (routeLocale === 'en') assert.doesNotMatch(await page.evaluate(() => { const copy = document.body.cloneNode(true); copy.querySelectorAll('header, footer, [role=dialog], script, style').forEach(node => node.remove()); return copy.textContent; }), /[\u0400-\u04FF]/u, 'Untranslated general page ' + route);
-    const links = await page.locator('a[href^="/"]').evaluateAll(nodes => nodes.filter(n => !n.closest('header,footer,[role=dialog]')).map(n => n.getAttribute('href')));
-    assert.ok(links.every(href => routeLocale === 'en' ? href.startsWith('/en/') : !href.startsWith('/en/')), 'General-page link leaves current locale ' + route);
+    await expectLocalizedPage(route);
   }
-  check('Legal, delivery, payment, contacts, FAQ, account help and failed order pages are localized with current-locale links');
+  check('Legal, delivery, payment, contacts, FAQ, password help and failed order pages are localized with current-locale links');
+  for (const route of ['/profile/', '/profile/addresses/', '/profile/orders/', '/profile/settings/']) await expectSignInInsteadOf(route);
+  check('A guest gets the sign-in form of the current locale instead of every account page, with the way back');
   await visit('/verify/');
   await page.getByRole('button', { name: t('shop.iAmUnder18ReturnToThe'), exact: true }).click();
   await page.waitForURL(u => u.pathname.replace(/\/$/, '') === localized('/catalog'));
@@ -189,9 +239,7 @@ try {
   await visit('/favorites/'); assert.equal(await page.locator('main article').count(), 0);
   check('Empty cart, empty favorites, empty checkout and missing success state');
   await visit('/login/');
-  await page.locator('input[name="email"]').fill('buyer@example.invalid');
-  await page.locator('input[name="password"]').fill('fixture-password');
-  await page.locator('form:has(input[name="email"]) button[type="submit"]').click();
+  await submitLogin();
   await page.getByText(t('errors.invalidCredentials'), { exact: true }).waitFor();
   assert.doesNotMatch(await page.locator('body').innerText(), /Backend source-language message/);
   await visit('/register/');
@@ -427,11 +475,19 @@ try {
   await page.getByRole('heading', { name: savedOrder.number, exact: true }).waitFor();
   await settleNetwork();
   check('Profile order href, real Link navigation, details rendering and prefetch without 404');
-  authenticated = false; loginFailure = false;
+  await visit('/favorites/');
+  assert.deepEqual(await page.locator('main article h3').allInnerTexts(), [resolveProductPresentation(product, routeLocale).title]);
+  assert.equal(await page.evaluate(() => localStorage.getItem('skufnya:favorites')), '[]', 'A favorite confirmed by the account leaves the device');
+  authenticated = false;
+  await visit('/favorites/');
+  await page.getByText(t('favorites.signInToSee')).waitFor();
+  assert.equal(await page.locator('main article').count(), 0, 'The list of an account needs its session');
+  await expectSignInInsteadOf('/profile/orders/details/?id=browser-order');
+  assert.ok(!(await page.locator('body').innerText()).includes(savedOrder.number), 'The address of an order must not open it without a session');
+  check('A favorite saved as a guest joins the account; without a session neither the account list nor an order is shown');
+  loginFailure = false;
   await visit('/login/');
-  await page.locator('input[name="email"]').fill('buyer@example.invalid');
-  await page.locator('input[name="password"]').fill('fixture-password');
-  await page.locator('form:has(input[name="email"]) button[type="submit"]').click();
+  await submitLogin();
   await page.waitForURL(u => u.pathname.replace(/\/$/, '') === localized('/profile'));
   await page.getByRole('heading', { name: t('account.profile'), level: 1, exact: true }).waitFor();
   await visit('/profile/settings/');
@@ -455,12 +511,37 @@ try {
   await page.getByRole('heading', { name: t('account.profile'), level: 1, exact: true }).waitFor();
   await settleNetwork();
   check('Successful fixture sign-in, registration and profile settings save retain locale and existing API payload contracts');
+  authenticated = false;
+  await expectSignInInsteadOf('/profile/addresses/');
+  for (const nextLocale of [target, routeLocale]) {
+    await settleNetwork();
+    await page.locator(`header a[hreflang="${nextLocale}"]`).first().click();
+    await page.waitForURL(u => u.pathname === (nextLocale === 'en' ? '/en' : '') + '/login/');
+    await settleNetwork();
+    assert.equal(await page.locator('html').getAttribute('lang'), nextLocale);
+    assert.equal(new URL(page.url()).searchParams.get('returnTo'), '/profile/addresses/', 'A change of language must keep the way back');
+  }
+  await page.getByRole('button', { name: t('auth.signInWithGoogle'), exact: true }).click();
+  await settleNetwork();
+  assert.deepEqual(oauthReturnPaths, [localized('/profile/addresses/')], 'Google sign-in returns to the same page and language');
+  await submitLogin();
+  await page.waitForURL(u => u.pathname === localized('/profile/addresses/'));
+  const expectAddresses = async () => {
+    await page.getByRole('heading', { name: t('account.addressHelp'), level: 1, exact: true }).waitFor();
+    await page.getByText(t('account.addressHelpText'), { exact: true }).waitFor();
+    await expectLocalizedPage('/profile/addresses/');
+  };
+  await expectAddresses();
+  await visit('/profile/addresses/');
+  await expectAddresses();
+  check('Sign-in leads back to the address page in the chosen language; a customer sees it localized with current-locale links');
   assert.deepEqual(errors, []);
   assert.equal(httpErrors.filter(e => e.status === 404).length, 0, 'No profile or other prefetch 404 is allowed');
+  assert.deepEqual(guestAccountRequests, [], 'Without a session the browser must not ask for account data');
+  assert.equal(favoritePosts, 1, 'A favorite joins the account once, however many pages and sign-ins follow');
   assert.ok(httpErrors.every(e =>
     (e.status === 400 && ['/api/orders/quote', '/api/auth/register'].includes(new URL(e.url).pathname)) ||
-    (e.status === 401 && new URL(e.url).pathname === '/api/auth/login') ||
-    (e.status === 401 && ['/api/auth/me', '/api/account/favorites', '/api/account/favorites/' + product.id].includes(new URL(e.url).pathname)) ||
+    (e.status === 401 && ['/api/auth/login', '/api/auth/me'].includes(new URL(e.url).pathname)) ||
     (e.status === 409 && new URL(e.url).pathname === '/api/orders')), JSON.stringify(httpErrors));
   assert.ok(consoleErrors.every(e => /Failed to load resource: the server responded with a status of (400|401|409)/.test(e)), JSON.stringify(consoleErrors));
   check('No unexpected HTTP/console/page/hydration errors, including profile prefetch');
