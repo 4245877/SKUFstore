@@ -18,6 +18,8 @@ const colors = [
   { id: 'test-pearl', slug: 'pearl', name: 'Перламутровий', hexColor: '#EEEEEE', priceDelta: 200, isInStock: true, sortOrder: 0 },
   { id: 'test-black', slug: 'black', name: 'Чорний', hexColor: '#111111', priceDelta: 100, isInStock: true, sortOrder: 1 },
 ];
+// What the customer types into the checkout: synthetic personal data of the order.
+const contact = { fullName: 'Тестовий Покупець', email: 'buyer@example.com', phone: '+380501112233', address: 'Узгодити з менеджером' };
 async function run(routeLocale, browserLocale) {
 const t = getTranslator(routeLocale);
 const localized = p => routeLocale === 'en' ? '/en' + p : p;
@@ -33,16 +35,19 @@ let quoteCalls = [];
 let failNextCreate = true;
 const base = process.env.SMOKE_BASE || 'http://127.0.0.1:54332';
 assert.equal(new URL(base).hostname, '127.0.0.1', 'fixture checkout smoke must run only on a local static server');
-// The API's side of the account: the session cookie, the saved favourites, and every
-// request for account data that came without a session (there must be none).
-let authenticated = false;
+// The API's side of the account: whose session the cookie is (null for a guest), the favourites of
+// each account, and every request for account data that came without a session (there must be none).
+let sessionUser = null;
 let sessionAnswer = Promise.resolve();
-let accountFavorites = [];
+const accountFavorites = new Map();
 let favoritePosts = 0;
 const guestAccountRequests = [];
 const oauthReturnPaths = [];
-let savedOrder;
+let savedOrder; // the order this visit places, as a guest
+const orderLookups = []; // every order an account asked for by its address, and whether the API gave it
 const fixtureUser = { id: 'smoke-user', firstName: 'Test', lastName: 'Buyer', email: 'buyer@example.invalid', phone: '+380501112233', username: 'smoke', role: 'USER', createdAt: '2026-09-16T12:00:00.000Z' };
+// Another customer of the shop, with an order of their own.
+const otherUser = { id: 'other-user', firstName: 'Other', lastName: 'Customer', email: 'other@example.invalid', phone: '+380509998877', username: 'other', role: 'USER', createdAt: '2026-09-02T12:00:00.000Z' };
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE });
 const context = await browser.newContext({ locale: browserLocale, viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
@@ -108,8 +113,17 @@ async function expectSignInInsteadOf(route) {
   await expectLocalizedPage('/login/');
   assert.ok(!(await page.locator('body').innerText()).includes(fixtureUser.email), 'Nothing of the account may stay on the screen');
 }
-async function submitLogin() {
-  await page.locator('input[name="email"]').fill('buyer@example.invalid');
+/** An order that is not the account's own, opened by its address: the API refuses it, and nothing of it is shown. */
+async function expectOrderClosed(order, reference) {
+  await page.getByRole('heading', { name: t('account.orderNotFound'), level: 1, exact: true }).waitFor();
+  await settleNetwork();
+  assert.deepEqual(orderLookups.at(-1), { userId: sessionUser.id, id: reference, found: false }, 'The account asks the API, which refuses an order placed outside it');
+  const shown = await page.locator('main').innerText();
+  assert.ok(!shown.includes(order.number), 'The account shows the number of an order that is not its own');
+  for (const field of ['fullName', 'email', 'phone']) assert.ok(!shown.includes(order.customer[field]), `The account shows the ${field} of an order that is not its own`);
+}
+async function submitLogin(email = fixtureUser.email) {
+  await page.locator('input[name="email"]').fill(email);
   await page.locator('input[name="password"]').fill('fixture-password');
   await page.locator('form:has(input[name="email"]) button[type="submit"]').click();
 }
@@ -146,6 +160,19 @@ function price(body) {
   const deliveryPrice = body.deliveryMethod === 'pickup' || subtotal >= 1500 ? 0 : 120;
   return { items, quoteToken: (body.deliveryMethod === 'pickup' ? (revision ? 'd' : 'c') : (revision ? 'b' : 'a')).repeat(64), subtotal, deliveryPrice, total: subtotal + deliveryPrice, currency: 'UAH', shippingPolicy: { currency: 'UAH', freeDeliveryThreshold: 1500, deliveryPrice: 120 } };
 }
+/** An order as the API answers with it (orders.ts toOrderDto): the priced lines and sums, the customer of the request. */
+function orderOf(id, number, createdAt, body) {
+  const quote = price(body);
+  return { id, number, createdAt, status: 'pending', currency: quote.currency, subtotal: quote.subtotal, deliveryPrice: quote.deliveryPrice, total: quote.total, carrier: null, trackingNumber: null,
+    customer: { fullName: body.fullName, email: body.email, phone: body.phone, city: body.city, address: body.address, deliveryMethod: body.deliveryMethod, paymentMethod: body.paymentMethod, contactMethod: null, contactValue: null, comment: body.comment ?? '' },
+    items: quote.items.map((item, index) => ({ id: `${id}-line-${index}`, productId: item.productId, variantId: item.variantId, slug: product.slug, name: item.title, subtitle: item.variantName, imageUrl: null, series: null, price: item.unitPrice, quantity: item.qty, currency: item.currency, configurationSnapshot: item.configurationSnapshot })) };
+}
+// The API's orders, each with the account it was placed in (orders.ts: the session's user, null for a guest).
+// The account has ordered before; another customer has an order of their own.
+const orderLine = (colorSlug, qty) => ({ productId: product.id, variantId: selected.id, finish: 'MONO', colorSlug, qty });
+const accountOrder = orderOf('account-order', 'SKF-ACCOUNT-TEST', '2026-09-14T09:30:00.000Z', { items: [orderLine('pearl', 1), orderLine('black', 1)], deliveryMethod: 'pickup', paymentMethod: 'full-prepayment', fullName: 'Test Buyer', email: fixtureUser.email, phone: fixtureUser.phone, city: 'Київ', address: contact.address });
+const otherOrder = orderOf('other-order', 'SKF-OTHER-TEST', '2026-09-15T15:00:00.000Z', { items: [orderLine('black', 2)], deliveryMethod: 'pickup', paymentMethod: 'full-prepayment', fullName: 'Other Customer', email: otherUser.email, phone: otherUser.phone, city: 'Львів', address: contact.address });
+const serverOrders = [{ userId: fixtureUser.id, order: accountOrder }, { userId: otherUser.id, order: otherOrder }];
 await context.route('**/*', async (route) => {
   const url = new URL(route.request().url());
   if (url.hostname === '127.0.0.1') {
@@ -169,8 +196,9 @@ await context.route('**/*', async (route) => {
   }
   if (path === '/api/auth/login') {
     const body = route.request().postDataJSON(); authCalls.push({ path, body });
-    if (loginFailure) return json({ error: 'INVALID_CREDENTIALS', message: 'Backend source-language message must not leak' }, 401);
-    authenticated = true; return json({ user: fixtureUser });
+    const user = [fixtureUser, otherUser].find((candidate) => candidate.email === body.email);
+    if (loginFailure || !user) return json({ error: 'INVALID_CREDENTIALS', message: 'Backend source-language message must not leak' }, 401);
+    sessionUser = user; return json({ user });
   }
   // A navigation answered with 204 leaves the sign-in page where it is.
   if (path === '/api/auth/oauth/google/start') { oauthReturnPaths.push(url.searchParams.get('returnTo')); return route.fulfill({ status: 204 }); }
@@ -178,20 +206,20 @@ await context.route('**/*', async (route) => {
   if (path === '/api/auth/register') {
     const body = route.request().postDataJSON(); authCalls.push({ path, body });
     if (registerFailure) return json({ error: 'INVALID_VERIFICATION_CODE', message: 'Backend source-language message must not leak' }, 400);
-    authenticated = true; return json({ user: fixtureUser }, 201);
+    sessionUser = fixtureUser; return json({ user: fixtureUser }, 201);
   }
   // The API tells a guest 401 on /auth/me and on every account route, never 200 without a user.
-  if (path === '/api/auth/me') { await sessionAnswer; return authenticated ? json({ user: fixtureUser }) : json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401); }
-  if (/^\/api\/(account|orders\/my)(\/|$)/.test(path) && !authenticated) {
+  if (path === '/api/auth/me') { await sessionAnswer; return sessionUser ? json({ user: sessionUser }) : json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401); }
+  if (/^\/api\/(account|orders\/my)(\/|$)/.test(path) && !sessionUser) {
     guestAccountRequests.push(route.request().method() + ' ' + path);
     return json({ error: 'UNAUTHORIZED', message: 'Unauthorized' }, 401);
   }
-  if (path === '/api/account/profile') { const body = route.request().postDataJSON(); authCalls.push({ path, body }); return json({ user: { ...fixtureUser, ...body } }); }
-  if (path === '/api/account/favorites') return json({ items: accountFavorites });
+  if (path === '/api/account/profile') { const body = route.request().postDataJSON(); authCalls.push({ path, body }); return json({ user: { ...sessionUser, ...body } }); }
+  if (path === '/api/account/favorites') return json({ items: accountFavorites.get(sessionUser.id) ?? [] });
   if (path === '/api/account/favorites/' + product.id && route.request().method() === 'POST') {
     favoritePosts += 1;
     const item = { ...product, id: 'smoke-favorite', productId: product.id, createdAt: '2026-09-16T12:00:00.000Z' };
-    accountFavorites = [item];
+    accountFavorites.set(sessionUser.id, [item]);
     return json({ wished: true, item });
   }
   if (path === '/api/np/warehouses' || path.includes('/nova-poshta/')) return json({ items: [] });
@@ -204,12 +232,21 @@ await context.route('**/*', async (route) => {
     }
     const quote = price(body);
     assert.equal(body.quoteToken, quote.quoteToken);
-    savedOrder = { ...quote, id: 'browser-order', number: 'SKF-BROWSER-TEST', status: 'pending', createdAt: '2026-09-16T12:00:00.000Z', customer: body,
-      items: quote.items.map((item, index) => ({ ...item, id: `line-${index}`, slug: product.slug, name: item.title, subtitle: item.variantName, price: item.unitPrice, quantity: item.qty })) };
+    savedOrder = orderOf('browser-order', 'SKF-BROWSER-TEST', '2026-09-16T12:00:00.000Z', body);
+    // As in orders.ts: the order belongs to the session's user, and to no account without a session.
+    serverOrders.push({ userId: sessionUser?.id ?? null, order: savedOrder });
     return json({ order: savedOrder }, 201);
   }
-  if (path === '/api/orders/my') return json({ items: savedOrder ? [savedOrder] : [], meta: { page: 1, pageCount: 1, total: 1 } });
-  if (path === '/api/orders/my/browser-order') return json({ order: savedOrder });
+  if (path === '/api/orders/my' || path.startsWith('/api/orders/my/')) {
+    // An account sees only the orders placed in it, newest first (orders.ts: where userId is the session's
+    // user). Any other order, a guest's or another customer's, is 404 to it, by id and by number alike.
+    const mine = serverOrders.filter((saved) => saved.userId === sessionUser.id).map((saved) => saved.order).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (path === '/api/orders/my') return json({ items: mine, meta: { page: 1, limit: 20, total: mine.length, pageCount: Math.ceil(mine.length / 20) } });
+    const id = decodeURIComponent(path.slice('/api/orders/my/'.length));
+    const order = mine.find((item) => item.id === id || item.number === id);
+    orderLookups.push({ userId: sessionUser.id, id, found: Boolean(order) });
+    return order ? json({ order }) : json({ error: 'NOT_FOUND', message: 'Order not found' }, 404);
+  }
   if (path.includes('/analytics')) return json({ ok: true });
   throw new Error('Unexpected API request: ' + route.request().method() + ' ' + path);
 });
@@ -385,11 +422,11 @@ try {
   assert.equal(await page.locator('[aria-disabled="true"]').count(), 0);
   await goto(base + localized('/checkout/'));
   await page.getByRole('radio', { name: new RegExp(t('shop.pickup')) }).check();
-  await page.getByPlaceholder(t('shop.forExampleMykhailoPetrenko')).fill('Тестовий Покупець');
-  await page.getByPlaceholder('name@example.com').fill('buyer@example.com');
-  await page.getByPlaceholder('+380 00 000 00 00').fill('+380501112233');
+  await page.getByPlaceholder(t('shop.forExampleMykhailoPetrenko')).fill(contact.fullName);
+  await page.getByPlaceholder('name@example.com').fill(contact.email);
+  await page.getByPlaceholder('+380 00 000 00 00').fill(contact.phone);
   await page.getByPlaceholder(t('shop.kyiv')).fill('Київ');
-  await page.getByPlaceholder(t('shop.forExampleArrangeWithTheStore')).fill('Узгодити з менеджером');
+  await page.getByPlaceholder(t('shop.forExampleArrangeWithTheStore')).fill(contact.address);
   await page.locator('input[name="paymentMethod"][value="full-prepayment"]').check();
   await settleNetwork();
   const draftBeforeSwitch = await page.evaluate(() => JSON.parse(sessionStorage.getItem('skufnya:checkout-draft')));
@@ -404,11 +441,11 @@ try {
     assert.equal(await page.locator('html').getAttribute('lang'), nextLocale);
     assert.equal(await page.locator('input[name="deliveryMethod"][value="pickup"]').isChecked(), true);
     assert.equal(await page.locator('input[name="paymentMethod"][value="full-prepayment"]').isChecked(), true);
-    assert.equal(await page.getByPlaceholder(nextT('shop.forExampleMykhailoPetrenko')).inputValue(), 'Тестовий Покупець');
-    assert.equal(await page.getByPlaceholder('name@example.com').inputValue(), 'buyer@example.com');
-    assert.equal(await page.getByPlaceholder('+380 00 000 00 00').inputValue(), '+380501112233');
+    assert.equal(await page.getByPlaceholder(nextT('shop.forExampleMykhailoPetrenko')).inputValue(), contact.fullName);
+    assert.equal(await page.getByPlaceholder('name@example.com').inputValue(), contact.email);
+    assert.equal(await page.getByPlaceholder('+380 00 000 00 00').inputValue(), contact.phone);
     assert.equal(await page.getByPlaceholder(nextT('shop.kyiv')).inputValue(), 'Київ');
-    assert.equal(await page.getByPlaceholder(nextT('shop.forExampleArrangeWithTheStore')).inputValue(), 'Узгодити з менеджером');
+    assert.equal(await page.getByPlaceholder(nextT('shop.forExampleArrangeWithTheStore')).inputValue(), contact.address);
     const { expiresAt, ...storedDraft } = await page.evaluate(() => JSON.parse(sessionStorage.getItem('skufnya:checkout-draft')));
     assert.deepEqual(storedDraft, { version: draftBeforeSwitch.version, form: draftBeforeSwitch.form });
     assert.ok(expiresAt > Date.now() && expiresAt <= Date.now() + 30 * 60 * 1000, 'The restored draft must still expire');
@@ -451,8 +488,20 @@ try {
   assert.equal(createCalls[1].deliveryMethod, 'pickup');
   assert.equal(createCalls[1].paymentMethod, 'full-prepayment');
   check('Non-default variant, two resin colors, favorites/storage, cart quote, pickup, checkout 409/review/retry and saved snapshot');
-  authenticated = true;
-  for (const [path, heading] of [['/profile/', t('account.profile')], ['/profile/orders/', t('account.myOrders')], ['/profile/orders/details/?id=browser-order', savedOrder.number]]) {
+  assert.deepEqual(serverOrders.at(-1), { userId: null, order: savedOrder }, 'Without a session the API saves a guest order');
+  // The guest opens the request from the confirmation. The order belongs to no account: the account asks
+  // for a sign-in, keeps the way back, and after it the API refuses the order to the account.
+  await settleNetwork();
+  await page.getByRole('link', { name: t('shop.viewRequest'), exact: true }).click();
+  await page.waitForURL(u => u.pathname === localized('/login/'));
+  await settleNetwork();
+  assert.equal(new URL(page.url()).searchParams.get('returnTo'), `/profile/orders/details/?id=${savedOrder.id}`);
+  loginFailure = false;
+  await submitLogin();
+  await page.waitForURL(u => u.pathname === localized('/profile/orders/details/') && u.searchParams.get('id') === savedOrder.id);
+  await expectOrderClosed(savedOrder, savedOrder.id);
+  check('Signed in after a guest checkout, the account refuses the guest order opened from its confirmation and shows nothing of it');
+  for (const [path, heading] of [['/profile/', t('account.profile')], ['/profile/orders/', t('account.myOrders')], [`/profile/orders/details/?id=${accountOrder.id}`, accountOrder.number]]) {
     await goto(base + localized(path));
     await page.getByRole('heading', { name: heading, exact: true }).first().waitFor();
     await capture(path);
@@ -460,39 +509,54 @@ try {
     const orderCopy = await page.locator('main').innerText();
     assert.match(orderCopy, routeLocale === 'en' ? /September/ : /вересня/, 'Order dates use the route locale');
     if (routeLocale === 'en') assert.doesNotMatch(orderCopy, /Монохромна версія|Очікує підтвердження|вересня/);
+    assert.ok(orderCopy.includes(accountOrder.number), 'The account shows its own order on ' + path);
+    for (const foreign of [savedOrder, otherOrder]) assert.ok(!orderCopy.includes(foreign.number), 'The account shows an order that is not its own on ' + path);
   }
   check('Profile order statuses, order dates and historical finish presentation use the route locale');
   await goto(base + localized('/profile/orders/'));
+  await page.locator('main article').first().waitFor();
+  assert.deepEqual(await page.locator('main article [class*="orderNumber"]').allInnerTexts(), [accountOrder.number], 'The account lists the orders placed in it, nothing else');
   const detailsLink = page.locator(`main a[href^="${localized('/profile/orders/details/')}"]`);
   await detailsLink.waitFor();
-  assert.equal(await detailsLink.getAttribute('href'), localized('/profile/orders/details/?id=browser-order'));
+  assert.equal(await detailsLink.getAttribute('href'), localized(`/profile/orders/details/?id=${accountOrder.id}`));
   await detailsLink.hover();
   await settleNetwork();
   await detailsLink.click();
-  await page.waitForURL('**/profile/orders/details/?id=browser-order');
-  await page.getByRole('heading', { name: savedOrder.number, exact: true }).waitFor();
+  await page.waitForURL(`**/profile/orders/details/?id=${accountOrder.id}`);
+  await page.getByRole('heading', { name: accountOrder.number, exact: true }).waitFor();
   await settleNetwork();
   check('Profile order href, real Link navigation, details rendering and prefetch without 404');
+  // Another customer's order, opened by its number in this account.
+  await goto(base + localized(`/profile/orders/details/?id=${otherOrder.number}`));
+  await expectOrderClosed(otherOrder, otherOrder.number);
+  check('An account lists and opens only its own orders; another customer\'s order is refused by the API and shows nothing');
   await visit('/favorites/');
   assert.deepEqual(await page.locator('main article h3').allInnerTexts(), [resolveProductPresentation(product, routeLocale).title]);
   assert.equal(await page.evaluate(() => localStorage.getItem('skufnya:favorites')), '[]', 'A favorite confirmed by the account leaves the device');
-  authenticated = false;
+  sessionUser = null;
   await visit('/favorites/');
   await page.getByText(t('favorites.signInToSee')).waitFor();
   assert.equal(await page.locator('main article').count(), 0, 'The list of an account needs its session');
-  await expectSignInInsteadOf('/profile/orders/details/?id=browser-order');
-  assert.ok(!(await page.locator('body').innerText()).includes(savedOrder.number), 'The address of an order must not open it without a session');
+  await expectSignInInsteadOf(`/profile/orders/details/?id=${accountOrder.id}`);
+  assert.ok(!(await page.locator('body').innerText()).includes(accountOrder.number), 'The address of an order must not open it without a session');
   check('A favorite saved as a guest joins the account; without a session neither the account list nor an order is shown');
-  loginFailure = false;
+  // Another customer signs in on this device: their account lists their own order only, and the order of
+  // the account signed in before is refused to them as well.
   await visit('/login/');
-  await submitLogin();
+  await submitLogin(otherUser.email);
   await page.waitForURL(u => u.pathname.replace(/\/$/, '') === localized('/profile'));
   await page.getByRole('heading', { name: t('account.profile'), level: 1, exact: true }).waitFor();
+  await visit('/profile/orders/');
+  await page.locator('main article').first().waitFor();
+  assert.deepEqual(await page.locator('main article [class*="orderNumber"]').allInnerTexts(), [otherOrder.number], 'Another account lists only its own orders');
+  await goto(base + localized(`/profile/orders/details/?id=${accountOrder.id}`));
+  await expectOrderClosed(accountOrder, accountOrder.id);
+  check('Another customer on the same device sees only their own orders; the previous account\'s order is refused to them');
   await visit('/profile/settings/');
   await page.getByPlaceholder(t('account.enterYourFirstName'), { exact: true }).fill('Updated');
   await page.getByRole('button', { name: t('account.saveChanges'), exact: true }).click();
   await page.getByText(t('account.yourChangesHaveBeenSaved'), { exact: true }).waitFor();
-  authenticated = false; registerFailure = false;
+  sessionUser = null; registerFailure = false;
   await visit('/register/');
   const successfulRegistration = page.getByRole('form', { name: t('auth.registrationForm') });
   await page.getByPlaceholder(t('auth.sakura'), { exact: true }).fill('Test');
@@ -509,7 +573,7 @@ try {
   await page.getByRole('heading', { name: t('account.profile'), level: 1, exact: true }).waitFor();
   await settleNetwork();
   check('Successful fixture sign-in, registration and profile settings save retain locale and existing API payload contracts');
-  authenticated = false;
+  sessionUser = null;
   await expectSignInInsteadOf('/profile/addresses/');
   for (const nextLocale of [target, routeLocale]) {
     await settleNetwork();
@@ -534,14 +598,20 @@ try {
   await expectAddresses();
   check('Sign-in leads back to the address page in the chosen language; a customer sees it localized with current-locale links');
   assert.deepEqual(errors, []);
-  assert.equal(httpErrors.filter(e => e.status === 404).length, 0, 'No profile or other prefetch 404 is allowed');
+  // The only 404s are the API refusing orders that were not the asking account's own.
+  const refusedOrders = [`/api/orders/my/${savedOrder.id}`, `/api/orders/my/${otherOrder.number}`, `/api/orders/my/${accountOrder.id}`];
+  assert.deepEqual(httpErrors.filter(e => e.status === 404).map(e => new URL(e.url).pathname), refusedOrders, 'No profile or other prefetch 404 is allowed');
+  assert.deepEqual(orderLookups.filter(lookup => !lookup.found), [
+    { userId: fixtureUser.id, id: savedOrder.id, found: false }, { userId: fixtureUser.id, id: otherOrder.number, found: false }, { userId: otherUser.id, id: accountOrder.id, found: false }]);
   assert.deepEqual(guestAccountRequests, [], 'Without a session the browser must not ask for account data');
   assert.equal(favoritePosts, 1, 'A favorite joins the account once, however many pages and sign-ins follow');
   assert.ok(httpErrors.every(e =>
     (e.status === 400 && ['/api/orders/quote', '/api/auth/register'].includes(new URL(e.url).pathname)) ||
     (e.status === 401 && ['/api/auth/login', '/api/auth/me'].includes(new URL(e.url).pathname)) ||
+    (e.status === 404 && refusedOrders.includes(new URL(e.url).pathname)) ||
     (e.status === 409 && new URL(e.url).pathname === '/api/orders')), JSON.stringify(httpErrors));
-  assert.ok(consoleErrors.every(e => /Failed to load resource: the server responded with a status of (400|401|409)/.test(e)), JSON.stringify(consoleErrors));
+  assert.ok(consoleErrors.every(e => /Failed to load resource: the server responded with a status of (400|401|404|409)/.test(e)), JSON.stringify(consoleErrors));
+  assert.equal(consoleErrors.filter(e => /status of 404/.test(e)).length, refusedOrders.length, 'Every 404 in the console is a refused order');
   check('No unexpected HTTP/console/page/hydration errors, including profile prefetch');
   const errorsBefore404 = errors.length;
   const consoleBefore404 = consoleErrors.length;
@@ -572,7 +642,8 @@ try {
     if ('currency' in payload) assert.equal(payload.currency, 'UAH');
   }
   const financial = { stored, quoteCalls, createCalls, order, shippingChecks };
-  results.push({ passed: true, routeLocale, browserLocale, checks, captured, financial, authCalls, errors, consoleErrors, httpErrors });
+  const orders = { saved: serverOrders.map(({ userId, order: { number } }) => ({ userId, number })), lookups: orderLookups };
+  results.push({ passed: true, routeLocale, browserLocale, checks, captured, financial, orders, authCalls, errors, consoleErrors, httpErrors });
   console.log(JSON.stringify({ passed: true, routeLocale, browserLocale, checks: checks.length }));
 } catch (error) {
   const outputDirectory = process.env.SMOKE_OUTPUT ? path.dirname(process.env.SMOKE_OUTPUT) : '/tmp/skuf-stage2';
