@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getTranslator } from '../src/i18n/translate.ts';
+import { STORAGE_OBSERVER_HTML, STORAGE_OBSERVER_PATH, assertNoPersonalDataWritten, observeLocalStorageWrites, writtenKeys } from './local-storage-writes.mjs';
 const t = getTranslator('uk');
 const snapshot = JSON.parse(fs.readFileSync(process.env.SMOKE_SNAPSHOT || '.next/cache/skufnya-build/catalog-snapshot.json', 'utf8'));
 const product = snapshot.items.find((p) => !p.isAdult && p.variants.length > 1);
@@ -35,6 +36,8 @@ let savedOrder;
 const fixtureUser = { id: 'smoke-user', firstName: 'Тестовий', lastName: 'Покупець', email: 'buyer@example.invalid', phone: '+380501112233', username: 'smoke', role: 'USER', createdAt: '2026-09-16T12:00:00.000Z' };
 // What the customer types into the checkout: personal data of the order.
 const contact = { fullName: 'Тестовий Покупець', email: 'buyer@example.com', phone: '+380501112233', address: 'Узгодити з менеджером' };
+let localWrites; // every write to localStorage, seen from a second document of the shop's origin
+let localWriteKeys = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE });
 const context = await browser.newContext({ locale: process.env.SMOKE_LOCALE || 'de-DE', viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
@@ -68,13 +71,19 @@ async function until(condition, message) {
   const deadline = Date.now() + 15000;
   while (!condition()) { assert.ok(Date.now() < deadline, message); await page.waitForTimeout(50); }
 }
-/** Since 2026-10-29 the order and the customer's data live in the tab's sessionStorage only. */
+/**
+ * Since 2026-10-29 the order and the customer's data live in the tab's sessionStorage only. They are not in
+ * localStorage, and no write put them there, not even one the shop's clean-up removed a moment later.
+ */
 async function expectNoOrderDataInLocalStorage(moment) {
   const local = await page.evaluate(() => ({ ...localStorage }));
   assert.equal(local['skufnya:last-order'], undefined, moment + ': the last order is not kept in localStorage');
   assert.equal(local['skufnya:orders'], undefined, moment + ': no order list in localStorage');
   const text = JSON.stringify(local);
-  for (const value of Object.values(contact)) assert.ok(!text.includes(value), `${moment}: localStorage holds ${value}`);
+  for (const [field, value] of Object.entries(contact)) assert.ok(!text.includes(value), `${moment}: localStorage holds the customer's ${field}`);
+  const writes = await localWrites.writes(page);
+  assertNoPersonalDataWritten(writes, contact, moment);
+  localWriteKeys = writtenKeys(writes);
 }
 function price(body, at = revision) {
   const items = body.items.map((line) => {
@@ -99,7 +108,7 @@ function price(body, at = revision) {
 await context.route('**/*', async (route) => {
   const request = route.request();
   const url = new URL(request.url());
-  if (url.hostname === '127.0.0.1') return route.continue();
+  if (url.hostname === '127.0.0.1') return url.pathname === STORAGE_OBSERVER_PATH ? route.fulfill({ contentType: 'text/html', body: STORAGE_OBSERVER_HTML }) : route.continue();
   if (request.resourceType() === 'image') return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE1sAAAAASUVORK5CYII=', 'base64') });
   if (url.hostname !== 'api.skufnya.com') throw new Error('Unexpected external request: ' + url);
   const path = url.pathname;
@@ -158,6 +167,7 @@ await context.route('**/*', async (route) => {
   throw new Error('Unexpected API request: ' + request.method() + ' ' + path);
 });
 try {
+  localWrites = await observeLocalStorageWrites(context, base);
   await page.goto(base + '/');
   await capture('home');
   assert.match(captured.home.header, /Безкоштовна доставка від 1\s?500\s?₴/i);
@@ -305,7 +315,7 @@ try {
   assert.ok(shown.includes(savedOrder.number) && shown.includes(money(savedOrder.total)), JSON.stringify(shown));
   checks.push('Non-default variant, two resin colors, favorites/storage, cart quote, pickup, checkout 409/review/retry and saved snapshot');
   checks.push('The API refuses the outdated total and creates nothing; old and new totals are shown; the cart stays until the confirmed answer; the retry keeps its key and makes one order');
-  checks.push('The confirmation is the API order in sessionStorage as {data, expiresAt} for at most 30 minutes; localStorage holds no order or contact data');
+  checks.push('The confirmation is the API order in sessionStorage as {data, expiresAt} for at most 30 minutes; localStorage holds no order or contact data, and no write ever put them there, also none removed again');
   // The customer has been signed in since the checkout: the account lists the order placed in it.
   for (const [path, heading] of [['/profile/', 'Профіль'], ['/profile/orders/', 'Мої замовлення'], ['/profile/orders/details/?id=browser-order', savedOrder.number]]) {
     await page.goto(base + path);
@@ -326,6 +336,8 @@ try {
   assert.deepEqual((await page.locator('main [class*="itemMeta"]').allInnerTexts()).map(norm), savedOrder.items.map((item) => norm(`${item.quantity} × ${money(item.price)}`)));
   assert.equal(amount(await page.locator('main [class*="summaryTotal"] span').last().innerText()), savedOrder.total);
   checks.push('Profile order href, real Link navigation, details rendering and prefetch without 404');
+  await expectNoOrderDataInLocalStorage('After the account pages');
+  checks.push('The account pages wrote no order or contact data to localStorage either');
   assert.deepEqual(errors, []);
   assert.equal(httpErrors.filter(e => e.status === 404).length, 0, 'No profile or other prefetch 404 is allowed');
   assert.deepEqual(guestAccountRequests, [], 'Without a session the browser must not ask for account data');
@@ -346,7 +358,7 @@ try {
   }
   // Render evidence and exact financial payloads can be compared across baseline/candidate.
   fs.mkdirSync(dirname(output), { recursive: true });
-  fs.writeFileSync(output, JSON.stringify({ passed: true, browserLocale: process.env.SMOKE_LOCALE || 'de-DE', mode: 'fixture', productionWrites: 0, checks, captured, stored, quoteCalls, quoteAnswers, createCalls, createKeys, serverOrders: serverOrders.length, order, lastOrderExpiresAt: lastOrder.expiresAt, favoritePosts, guestAccountRequests, errors, consoleErrors, httpErrors }, null, 2));
+  fs.writeFileSync(output, JSON.stringify({ passed: true, browserLocale: process.env.SMOKE_LOCALE || 'de-DE', mode: 'fixture', productionWrites: 0, checks, captured, stored, quoteCalls, quoteAnswers, createCalls, createKeys, serverOrders: serverOrders.length, order, lastOrderExpiresAt: lastOrder.expiresAt, localStorageWriteKeys: localWriteKeys, favoritePosts, guestAccountRequests, errors, consoleErrors, httpErrors }, null, 2));
   console.log('PASS: product selection → distinct cart lines → server quote → stale-price rejection → reviewed retry → authoritative confirmation');
 } catch (error) {
   fs.mkdirSync(dirname(output), { recursive: true });

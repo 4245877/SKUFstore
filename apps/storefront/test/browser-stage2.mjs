@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getTranslator } from '../src/i18n/translate.ts';
 import { resolveProductPresentation } from '../src/i18n/catalog-policy.ts';
+import { STORAGE_OBSERVER_HTML, STORAGE_OBSERVER_PATH, assertNoPersonalDataWritten, observeLocalStorageWrites, writtenKeys } from './local-storage-writes.mjs';
 const results = [];
 const browserLocales = process.env.SMOKE_LOCALE ? [process.env.SMOKE_LOCALE] : ['uk-UA', 'en-US'];
 const routeLocales = process.env.SMOKE_ROUTE_LOCALE ? [process.env.SMOKE_ROUTE_LOCALE] : ['uk', 'en'];
@@ -177,6 +178,7 @@ await context.route('**/*', async (route) => {
   const url = new URL(route.request().url());
   if (url.hostname === '127.0.0.1') {
     if (['/de/', '/uk/', '/en/missing-stage2-route/', '/missing-stage2-route/'].includes(url.pathname)) return route.fulfill({ status: 404, contentType: 'text/html', body: notFoundHtml });
+    if (url.pathname === STORAGE_OBSERVER_PATH) return route.fulfill({ contentType: 'text/html', body: STORAGE_OBSERVER_HTML });
     return route.continue();
   }
   if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE1sAAAAASUVORK5CYII=', 'base64') });
@@ -251,6 +253,7 @@ await context.route('**/*', async (route) => {
   throw new Error('Unexpected API request: ' + route.request().method() + ' ' + path);
 });
 try {
+  const localWrites = await observeLocalStorageWrites(context, base);
   for (const route of ['/contacts/', '/delivery/', '/payment/', '/returns/', '/privacy/', '/terms/', '/faq/', '/user-data-deletion/', '/forgot-password/', '/checkout/failed/']) {
     await visit(route);
     await expectLocalizedPage(route);
@@ -474,6 +477,8 @@ try {
   const lastOrder = await page.evaluate(() => JSON.parse(sessionStorage.getItem('skufnya:last-order')));
   assert.ok(lastOrder?.expiresAt > Date.now() && lastOrder.expiresAt <= Date.now() + 30 * 60 * 1000);
   assert.equal(await page.evaluate(() => localStorage.getItem('skufnya:last-order')), null);
+  // Not even for a moment: the shop's clean-up would remove a copy before the line above could see it.
+  assertNoPersonalDataWritten(await localWrites.writes(page), contact, 'After the confirmed order');
   const order = lastOrder.data;
   assert.equal(order.items.length, 2);
   assert.equal(order.items[0].variantId, selected.id);
@@ -597,6 +602,9 @@ try {
   await visit('/profile/addresses/');
   await expectAddresses();
   check('Sign-in leads back to the address page in the chosen language; a customer sees it localized with current-locale links');
+  const localWriteLog = await localWrites.writes(page);
+  assertNoPersonalDataWritten(localWriteLog, { ...contact, password: 'fixture-password', accountEmail: fixtureUser.email, otherAccountEmail: otherUser.email }, 'At the end of the visit');
+  check('No write to localStorage carried the order, the customer\'s data, a password or an account e-mail, also none removed again');
   assert.deepEqual(errors, []);
   // The only 404s are the API refusing orders that were not the asking account's own.
   const refusedOrders = [`/api/orders/my/${savedOrder.id}`, `/api/orders/my/${otherOrder.number}`, `/api/orders/my/${accountOrder.id}`];
@@ -643,7 +651,7 @@ try {
   }
   const financial = { stored, quoteCalls, createCalls, order, shippingChecks };
   const orders = { saved: serverOrders.map(({ userId, order: { number } }) => ({ userId, number })), lookups: orderLookups };
-  results.push({ passed: true, routeLocale, browserLocale, checks, captured, financial, orders, authCalls, errors, consoleErrors, httpErrors });
+  results.push({ passed: true, routeLocale, browserLocale, checks, captured, financial, orders, localStorageWriteKeys: writtenKeys(localWriteLog), authCalls, errors, consoleErrors, httpErrors });
   console.log(JSON.stringify({ passed: true, routeLocale, browserLocale, checks: checks.length }));
 } catch (error) {
   const outputDirectory = process.env.SMOKE_OUTPUT ? path.dirname(process.env.SMOKE_OUTPUT) : '/tmp/skuf-stage2';
