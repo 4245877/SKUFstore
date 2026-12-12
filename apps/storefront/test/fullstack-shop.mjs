@@ -58,6 +58,8 @@ export class Tab {
   waitForPath(route) { return this.page.waitForURL(url => url.pathname === new URL(this.url(route)).pathname); }
   /** The whole address, character by character: page, query and fragment. */
   expectAddress(route) { return until(() => this.page.url(), value => value === this.url(route), `The address must be ${this.url(route)}`); }
+  /** Leaves for another page by a link of this one, without loading a new document. */
+  follow(route) { return this.main.locator(`a[href^="${new URL(this.url(route)).pathname.replace(/\/$/, '')}"]`).first().click(); }
   button(key, values) { return this.page.getByRole('button', { name: this.t(key, values), exact: true }); }
 
   // Storage
@@ -160,6 +162,17 @@ export class Tab {
     assert.equal(searchParams.get('returnTo'), returnTo, 'The sign-in form must know the whole way back');
     await this.page.locator('input[name="password"]').waitFor();
     assert.equal(await this.page.locator('html').getAttribute('lang'), this.device.locale);
+  }
+  /** Collects the sign-in forms this tab is sent to from now on, those it leaves at once included. */
+  watchSignInForms() {
+    const seen = new Set();
+    this.page.on('framenavigated', frame => { if (new URL(frame.url()).pathname.includes('/login')) seen.add(frame.url()); });
+    return () => assert.deepEqual([...seen], [this.page.url()], 'One redirect and one way back, nothing in between');
+  }
+  /** Neither the text nor the fields of the page may hold anything of this customer. */
+  async expectNothingOf(user) {
+    const shown = await this.page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('input')].map(field => field.value)].join('\n'));
+    for (const secret of [user.email, user.lastName]) assert.ok(!shown.includes(secret), `The page still shows "${secret}"`);
   }
 
   // Checkout

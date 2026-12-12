@@ -254,6 +254,18 @@ test('account: an unreachable API is a problem of the list, not the end of the a
   }
 });
 
+test('account: a refusal nobody could confirm hides the account pages, not the list', async () => {
+  const { api, browser, tab } = await signedIn('a');
+  api.offline = true;
+  assert.equal(await tab.session.endedBy(Object.assign(new Error('Unauthorized'), { status: 401 })), true);
+  assert.equal(tab.session.getSnapshot().status, 'unavailable');
+  assert.deepEqual([tab.favorites.getSnapshot().mode, tab.favorites.getSnapshot().problem, tab.ids()], ['account', 'offline', ['a']]);
+  api.offline = false;
+  await browser.advance(10_000);
+  assert.equal(tab.session.getSnapshot().status, 'account', 'The background check opens them again');
+  assert.deepEqual([tab.favorites.getSnapshot().problem, tab.ids(), tab.noticeKeys()], [null, ['a'], []]);
+});
+
 test('account: a product that has left the catalogue is hidden, and returns with it', async () => {
   const { api, tab } = await signedIn('a', 'b');
   api.unavailable.add('a');

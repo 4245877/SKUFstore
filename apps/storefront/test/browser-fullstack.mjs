@@ -603,6 +603,8 @@ scenario('session-ended-profile', 'AUTH-01', 'A session ended elsewhere leads to
 // ── AUTH-NAV: the way back through the sign-in form ──────────────────────────
 
 const MY_ORDERS = /^\/api\/orders\/my(\/|$)/;
+const PROFILE = /^\/api\/account\/profile$/;
+const SETTINGS = '/profile/settings/';
 
 /** A customer, the device they used and the orders they have placed on it through the shop. */
 const customerWithOrders = async (open, ...items) => {
@@ -625,6 +627,9 @@ const expectOrder = async (tab, order, item) => {
   await tab.main.getByRole('heading', { name: order.orderNumber, level: 1, exact: true }).waitFor();
   await tab.main.getByRole('link', { name: item.title, exact: true }).waitFor();
 };
+const expectAccountPage = (tab, user) => tab.main.getByText(user.email).first().waitFor();
+/** Long enough for an answer that has just been let go to do its harm. */
+const aMoment = () => new Promise(resolve => setTimeout(resolve, 500));
 
 for (const locale of ['uk', 'en']) {
   scenario(`auth-nav-order-link-${locale}`, 'AUTH-NAV-01', `A guest follows a link to an order, signs in and sees that very order (${locale})`, async ({ open }) => {
@@ -667,6 +672,145 @@ scenario('auth-nav-order-signed-out', 'AUTH-NAV-01', 'An order closed by a sign-
   await other.expectSignInForm(address); await other.submitLogin(user);
   await expectOrder(other, order, product(13)); await other.expectAddress(address);
 });
+
+// The settings page and the guard around it ask the API separately, the page first. The answers may
+// come in any order, and one given while the session was alive may come after one that denies it.
+const answeredBeforeTheEnd = rule => until(() => proxy.requests('GET', ME).filter(call => call.rule === rule.action).map(call => call.status), same([200]), 'The API must have answered while the session was alive');
+for (const [id, title, open] of [
+  ['page-first', 'the page is refused while the guard is still waiting', async (tab, end) => {
+    await end();
+    proxy.fail('GET', ME, 'delay', { delayMs: 0 });
+    const late = proxy.fail('GET', ME, 'hold');
+    await tab.follow(SETTINGS);
+    return late;
+  }],
+  ['guard-first', 'the guard is refused while the page is still waiting', async (tab, end) => {
+    await end();
+    const late = proxy.fail('GET', ME, 'hold');
+    await tab.follow(SETTINGS);
+    return late;
+  }],
+  ['stale-guard', 'the guard’s answer is older than the end of the session', async (tab, end) => {
+    const page = proxy.fail('GET', ME, 'stall');
+    const late = proxy.fail('GET', ME, 'hold');
+    await tab.follow(SETTINGS);
+    await answeredBeforeTheEnd(late); await end();
+    page.release();
+    return late;
+  }],
+]) {
+  scenario(`auth-nav-settings-${id}`, 'AUTH-NAV-02', `The session ends before the settings load, and ${title}`, async ({ tab }) => {
+    const user = await newCustomer();
+    await tab.login(user); await expectAccountPage(tab, user);
+    const expectOneRedirect = tab.watchSignInForms();
+    const late = await open(tab, () => control('users/revoke', { userId: user.id }));
+    await tab.expectSignInForm(SETTINGS); await tab.expectNothingOf(user);
+    late.release(); await aMoment();
+    await tab.expectSignInForm(SETTINGS); await tab.expectSignedIn(false); await tab.expectNothingOf(user); expectOneRedirect();
+    await tab.submitLogin(user); await tab.waitForPath(SETTINGS); await expectAccountPage(tab, user);
+  }, { refusals: [401] });
+}
+
+/** The settings with one change typed in but not saved yet. */
+const openEditedSettings = async (tab, address = SETTINGS) => {
+  const user = await newCustomer();
+  await tab.login(user); await tab.goto(address); await expectAccountPage(tab, user);
+  const phone = () => tab.page.getByPlaceholder('+380 XX XXX XX XX');
+  await phone().fill('+380501112233');
+  const expectOneRedirect = tab.watchSignInForms();
+  return { user, phone, expectOneRedirect, end: () => control('users/revoke', { userId: user.id }), save: () => tab.button('account.saveChanges').click() };
+};
+
+for (const locale of ['uk', 'en']) {
+  scenario(`auth-nav-settings-save-${locale}`, 'AUTH-NAV-02', `The session ends before the settings are saved: the sign-in form leads back to them (${locale})`, async ({ open }) => {
+    const { tab } = await open({ locale });
+    const address = `${SETTINGS}?from=menu#phone`;
+    const { user, phone, expectOneRedirect, end, save } = await openEditedSettings(tab, address);
+    await end(); await save();
+    await tab.expectSignInForm(address); await tab.expectNothingOf(user); await tab.expectSignedIn(false); expectOneRedirect();
+    await tab.submitLogin(user); await tab.expectAddress(address); await expectAccountPage(tab, user);
+    assert.equal(await phone().inputValue(), '', 'What the API refused must not look saved');
+    await phone().fill('+380501112233'); await save();
+    await tab.page.getByText(tab.t('account.yourChangesHaveBeenSaved'), { exact: true }).waitFor();
+    assert.deepEqual(proxy.requests('PATCH', PROFILE).map(call => call.status), [401, 200]);
+  }, { refusals: [401] });
+}
+
+scenario('auth-nav-settings-save-slow', 'AUTH-NAV-02', 'After a refusal nothing personal is shown while the API is asked who is signed in', async ({ tab }) => {
+  const { user, end, save } = await openEditedSettings(tab);
+  await end();
+  const check = proxy.fail('GET', ME, 'hold');
+  await save();
+  await until(() => check.hits, hits => hits === 1, 'The API must be asked who is signed in');
+  await tab.expectNothingOf(user); await tab.expectAddress(SETTINGS);
+  check.release();
+  await tab.expectSignInForm(SETTINGS); await tab.submitLogin(user); await tab.waitForPath(SETTINGS); await expectAccountPage(tab, user);
+}, { refusals: [401] });
+
+scenario('auth-nav-settings-save-stale', 'AUTH-NAV-02', 'An answer from before the end of the session cannot overrule the refusal', async ({ device, tab }) => {
+  const { user, expectOneRedirect, end, save } = await openEditedSettings(tab);
+  const late = proxy.fail('GET', ME, 'hold');
+  await device.context.setOffline(true); await device.context.setOffline(false); // makes the shop ask
+  await answeredBeforeTheEnd(late); await end(); await save();
+  await tab.expectSignInForm(SETTINGS);
+  late.release(); await aMoment();
+  await tab.expectSignInForm(SETTINGS); await tab.expectSignedIn(false); await tab.expectNothingOf(user); expectOneRedirect();
+  await tab.submitLogin(user); await tab.waitForPath(SETTINGS); await expectAccountPage(tab, user);
+}, { refusals: [401] });
+
+scenario('auth-nav-settings-save-offline', 'AUTH-NAV-02', 'Refused and then cut off: the account stays closed until the API can be asked', async ({ tab }) => {
+  const { user, end, save } = await openEditedSettings(tab);
+  await end();
+  proxy.fail('GET', ME, 'drop', { times: 99 });
+  await save();
+  await tab.main.getByText(tab.t('account.weCouldnTCheckYourSignIn')).waitFor({ timeout: 20000 });
+  await tab.expectNothingOf(user); await tab.expectAddress(SETTINGS);
+  for (const rule of proxy.rules) rule.left = 0;
+  await tab.button('shop.checkAgain').click();
+  await tab.expectSignInForm(SETTINGS); await tab.submitLogin(user); await tab.waitForPath(SETTINGS); await expectAccountPage(tab, user);
+}, { refusals: [401] });
+
+scenario('auth-nav-settings-save-refused', 'AUTH-NAV-02', 'A refusal that is not about the session: the customer stays, and so does what they typed', async ({ tab }) => {
+  const { phone, save } = await openEditedSettings(tab);
+  proxy.fail('PATCH', PROFILE, 'status', { status: 403, body: { error: 'FORBIDDEN' } });
+  const before = proxy.requests('GET', ME).length;
+  await save();
+  await tab.page.getByText(tab.t('errors.generic'), { exact: true }).waitFor();
+  assert.deepEqual(proxy.requests('GET', ME).slice(before).map(call => call.status), [200], 'The API must have been asked who is signed in');
+  await tab.expectAddress(SETTINGS); await tab.expectSignedIn(true);
+  assert.equal(await phone().inputValue(), '+380501112233');
+  await save(); await tab.page.getByText(tab.t('account.yourChangesHaveBeenSaved'), { exact: true }).waitFor();
+});
+
+scenario('auth-nav-account-pages', 'AUTH-NAV-02', 'No account page has a way out of its own: each leads to the form that leads back to it', async ({ open }) => {
+  const { user, orders: [order], tab } = await customerWithOrders(open, product(13));
+  for (const [from, to] of [[SETTINGS, '/profile/'], ['/profile/', '/profile/orders/'], ['/profile/orders/', `/profile/orders/details/?id=${order.id}`]]) {
+    newAddress();
+    await tab.goto(from); await tab.main.locator(`a[href^="${to.split('?')[0].replace(/\/$/, '')}"]`).first().waitFor();
+    await control('users/revoke', { userId: user.id });
+    // The page is answered, the guard is not. The profile asks the same question as the guard, and asks it first.
+    if (to === '/profile/') proxy.fail('GET', ME, 'delay', { delayMs: 0 });
+    const guard = proxy.fail('GET', ME, 'hold');
+    await tab.follow(to);
+    await tab.expectSignInForm(to); await tab.expectNothingOf(user);
+    guard.release();
+    await tab.submitLogin(user); await tab.expectAddress(to);
+    await (to.includes('?id=') ? expectOrder(tab, order, product(13)) : tab.main.getByText(to === '/profile/' ? user.email : order.orderNumber).first().waitFor());
+  }
+}, { refusals: [401] });
+
+scenario('auth-nav-sign-out', 'AUTH-NAV-02, AUTH-01', 'Signing out is never mistaken for an expired session', async ({ tab }) => {
+  const user = await newCustomer();
+  await tab.login(user); await expectAccountPage(tab, user);
+  const answer = proxy.fail('POST', LOGOUT, 'hold');
+  await tab.signOutButton(tab.main).click();
+  await until(() => proxy.requests('POST', LOGOUT).map(call => call.status), same([200]), 'The API must have ended the session');
+  await tab.follow(SETTINGS); // refused, while the answer to the sign-out is still on its way
+  await tab.main.getByText(tab.t('auth.signedOutEverywhere')).waitFor();
+  await tab.expectAddress(SETTINGS); await tab.expectNothingOf(user);
+  answer.release();
+  await tab.waitForPath('/'); await tab.expectNotice('auth.signedOutEverywhere'); await tab.expectSignedIn(false);
+}, { refusals: [401] });
 
 // ── CAT-01 ───────────────────────────────────────────────────────────────────
 

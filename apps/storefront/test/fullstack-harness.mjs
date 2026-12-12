@@ -73,6 +73,7 @@ export async function startSite(root) {
  *   status – an HTTP error, with the CORS headers a real answer would carry
  *   hold   – the answer waits until `rule.release()`
  *   delay  – the request reaches the API `delayMs` later
+ *   stall  – the request reaches the API only after `rule.release()`
  */
 export async function startProxy() {
   const proxy = { offline: false, clientIp: '10.77.0.1', calls: [], rules: [], refusals: [], brokeConnections: false };
@@ -98,6 +99,7 @@ export async function startProxy() {
     if (rule?.action === 'drop') { call.status = 'dropped'; request.socket.destroy(); return; }
     if (rule?.action === 'status') { call.status = rule.status; answer(request, response, rule.status, rule.body ?? { error: 'INTERNAL_SERVER_ERROR', message: 'Something went wrong' }); return; }
     if (rule?.action === 'delay') await new Promise(resolve => setTimeout(resolve, rule.delayMs));
+    if (rule?.action === 'stall') await rule.released;
 
     const { statusCode, headers, payload } = await forward(request, body);
     call.status = statusCode;

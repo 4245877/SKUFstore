@@ -4,8 +4,8 @@ import { formatLocaleDate, orderStatusLabel } from '../../../i18n/presentation';
 import { useI18n } from '../../../i18n/client';
 import type { Translator } from '../../../i18n/translate';
 import Link from '../../../i18n/navigation';
-import { useRouter } from '../../../i18n/navigation';
 import { useEffect, useMemo, useState } from 'react';
+import { accountSession } from '../../../lib/account-session';
 import {
   getAccountOrders,
   getAccountProfile,
@@ -82,7 +82,6 @@ const sideLinks = (t: Translator) => ([
 export default function ProfilePage() {
   const { locale, t, path } = useI18n();
 
-  const router = useRouter();
   const [user, setUser] = useState<AccountUser | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [isReady, setIsReady] = useState(false);
@@ -101,17 +100,8 @@ export default function ProfilePage() {
         setOrders(ordersResponse.items);
         setLoadError('');
       } catch (error) {
+        if (cancelled || await accountSession.endedBy(error)) return;
         if (cancelled) return;
-
-        const status =
-          typeof error === 'object' && error && 'status' in error
-            ? (error as { status?: number }).status
-            : undefined;
-
-        if (status === 401) {
-          router.replace('/login?returnTo=%2Fprofile');
-          return;
-        }
 
         setLoadError(t('account.weCouldnTLoadYourAccount'));
       } finally {
@@ -124,7 +114,7 @@ export default function ProfilePage() {
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, []);
 
   const lastOrder = orders[0] ?? null;
 

@@ -33,7 +33,6 @@ export const uiEn = {
   "account.cardPayment": "Card payment",
   "account.cashOnDelivery": "Cash on delivery",
   "account.comment": "Comment",
-  "account.signInToViewYourOrders": "Sign in to view your orders.",
   "account.weCouldnTLoadYourOrders": "We couldn't load your orders.",
   "account.loadingOrders": "Loading orders…",
   "account.myAccount": "My account",

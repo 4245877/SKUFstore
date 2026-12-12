@@ -5,13 +5,15 @@ import { useI18n } from '../../../../i18n/client';
 import type { Translator } from '../../../../i18n/translate';
 import Link from '../../../../i18n/navigation';
 
-import { useRouter } from '../../../../i18n/navigation';
-
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+
+import { accountSession } from '../../../../lib/account-session';
 
 import {
 
   getAccountProfile,
+
+  isAuthError,
 
   updateAccountProfile,
 
@@ -108,8 +110,6 @@ function normalizeForm(form: SettingsForm): UpdateAccountProfileInput {
 export default function ProfileSettingsPage() {
   const { locale, t, path } = useI18n();
 
-  const router = useRouter();
-
   const [user, setUser] = useState<AccountUser | null>(null);
 
   const [form, setForm] = useState<SettingsForm>({
@@ -172,23 +172,9 @@ export default function ProfileSettingsPage() {
 
       } catch (error) {
 
+        if (cancelled || await accountSession.endedBy(error)) return;
+
         if (cancelled) return;
-
-        const status =
-
-          typeof error === 'object' && error && 'status' in error
-
-            ? (error as { status?: number }).status
-
-            : undefined;
-
-        if (status === 401) {
-
-          router.replace('/login');
-
-          return;
-
-        }
 
         setLoadError(t('account.weCouldnTLoadYourProfileSettings'));
 
@@ -212,7 +198,7 @@ export default function ProfileSettingsPage() {
 
     };
 
-  }, [router]);
+  }, []);
 
   const isDirty = useMemo(() => {
 
@@ -302,25 +288,25 @@ export default function ProfileSettingsPage() {
 
     } catch (error) {
 
-      const status =
-
-        typeof error === 'object' && error && 'status' in error
-
-          ? (error as { status?: number }).status
-
-          : undefined;
-
-      if (status === 401) {
-
-        router.replace('/login');
-
-        return;
-
-      }
-
-      const text =
+      let text =
 
         presentApiError(t, error);
+
+      if (isAuthError(error)) {
+
+        // Nothing personal stays on the screen while the API is asked who is signed in.
+
+        setIsLoading(true);
+
+        if (await accountSession.endedBy(error)) return;
+
+        // Signed in after all, for example in another tab: what was typed can be saved again.
+
+        setIsLoading(false);
+
+        text = t('errors.generic');
+
+      }
 
       setFormMessage({
 

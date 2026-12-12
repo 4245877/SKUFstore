@@ -1,4 +1,4 @@
-import { getSessionUser, logoutAccount, type AccountUser } from './api.ts';
+import { getSessionUser, isAuthError, logoutAccount, type AccountUser } from './api.ts';
 import { listenToPage, readStored, writeStored, type PageEvents } from './browser-page.ts';
 import { getCatalogFailureKind, type CatalogFailureKind } from './catalog-errors.ts';
 import { clearPrivateOrderData } from './private-session.ts';
@@ -116,21 +116,31 @@ export function createAccountSession(deps: AccountSessionDeps) {
     });
   }
 
-  function refresh(): Promise<AccountSessionSnapshot> {
+  /**
+   * `refused`: the API has just denied this account a request. A check already on its
+   * way may have been answered before that, so it no longer counts, and without an
+   * answer to the new one the account is not known to be signed in any more.
+   */
+  function refresh(refused = false): Promise<AccountSessionSnapshot> {
+    if (refused) check = null;
     if (!check) {
       const asked = identity;
-      const request = (async () => {
+      const request: Promise<void> = (async () => {
         try {
           const user = await deps.getUser({ signal: asked.signal });
           // Somebody signed in or out meanwhile: this answer is about the past.
           if (asked !== identity) return;
+          // The API has refused the account since: the check made after that decides.
+          if (check !== request) { await check; return; }
           checkedAt = deps.now();
           if (user) establish(user);
           else if (snapshot.expectedUserId) end(signOutRequested ? 'signed-out' : 'expired');
           else publish({ status: 'guest', failure: null });
         } catch (error) {
-          if (asked !== identity || snapshot.user) return;
-          publish({ status: 'unavailable', failure: getCatalogFailureKind(error) });
+          if (asked !== identity) return;
+          if (check !== request) { await check; return; }
+          if (snapshot.user && !refused) return;
+          publish({ status: 'unavailable', user: null, failure: getCatalogFailureKind(error) });
         } finally {
           if (check === request) check = null;
         }
@@ -185,7 +195,15 @@ export function createAccountSession(deps: AccountSessionDeps) {
     },
     /** Aborted as soon as the account changes; pass it to every request made for the account. */
     signal: () => identity.signal,
-    refresh,
+    refresh: () => refresh(),
+    /**
+     * A page of the account reports a failed request here. True means that the account
+     * cannot be shown any more. The page then leaves the rest to the layout around it,
+     * which follows this store: it alone decides where the customer goes.
+     */
+    async endedBy(error: unknown): Promise<boolean> {
+      return isAuthError(error) && (await refresh(true)).status !== 'account';
+    },
     sync,
     /** After a successful sign-in form or registration. */
     signedIn(user: AccountUser) {

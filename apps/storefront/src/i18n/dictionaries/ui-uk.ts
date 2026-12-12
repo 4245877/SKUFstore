@@ -33,7 +33,6 @@ export const uiUk = {
   "account.cardPayment": "Оплата карткою",
   "account.cashOnDelivery": "Післяплата",
   "account.comment": "Коментар",
-  "account.signInToViewYourOrders": "Увійдіть в акаунт, щоб переглянути замовлення.",
   "account.weCouldnTLoadYourOrders": "Не вдалося завантажити замовлення.",
   "account.loadingOrders": "Завантаження замовлень…",
   "account.myAccount": "Особистий кабінет",

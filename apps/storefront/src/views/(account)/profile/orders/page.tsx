@@ -9,6 +9,7 @@ import styles from './OrdersPage.module.css';
 import {
   formatPrice,
 } from '../../../../lib/demo-store';
+import { accountSession } from '../../../../lib/account-session';
 import { getAccountOrders, type OrderRecord } from '../../../../lib/api';
 
 const statusClassMap: Record<string, string> = {
@@ -29,7 +30,6 @@ export default function ProfileOrdersPage() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [isReady, setIsReady] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [errorType, setErrorType] = useState<'auth' | 'load' | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -42,17 +42,10 @@ export default function ProfileOrdersPage() {
 
         setOrders(response.items);
       } catch (error) {
+        if (!isMounted || await accountSession.endedBy(error)) return;
         if (!isMounted) return;
 
-        const status = (error as Error & { status?: number }).status;
-
-        if (status === 401) {
-          setErrorType('auth');
-          setErrorMessage(t('account.signInToViewYourOrders'));
-        } else {
-          setErrorType('load');
-          setErrorMessage(t('account.weCouldnTLoadYourOrders'));
-        }
+        setErrorMessage(t('account.weCouldnTLoadYourOrders'));
       } finally {
         if (isMounted) {
           setIsReady(true);
@@ -101,15 +94,8 @@ export default function ProfileOrdersPage() {
               {errorMessage ?? t('account.yourOrdersWillAppearHereOnceYou')}
             </p>
 
-            <Link
-              href={
-                errorType === 'auth'
-                  ? '/login?next=/profile/orders'
-                  : '/catalog'
-              }
-              className={styles.primaryLink}
-            >
-              {errorType === 'auth' ? t('account.signIn') : t('account.browseCatalog')}
+            <Link href="/catalog" className={styles.primaryLink}>
+              {t('account.browseCatalog')}
             </Link>
           </section>
         ) : (

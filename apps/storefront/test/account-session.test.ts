@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ApiConnectionError } from '../src/lib/catalog-errors.ts';
 import { createApi, createBrowser, settle } from './account-fixture.ts';
 
 const MARKER = 'skufnya:session';
+const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
 function setup() {
   const api = createApi();
   const browser = createBrowser(api);
@@ -60,6 +62,68 @@ test('an ended session becomes a guest with a reason, and what was typed stays',
   assert.equal((await open(browser)).session.getSnapshot().endReason, 'expired');
 });
 
+test('a page learns whether the account has ended from the API, not from the refusal alone', async () => {
+  const { api, browser, anna } = setup();
+  browser.signIn(anna);
+  const tab = await open(browser);
+  const checks = api.count('me');
+  for (const error of [new ApiConnectionError('network'), httpError(404), httpError(500), new Error('unreadable')]) {
+    assert.equal(await tab.session.endedBy(error), false);
+  }
+  assert.equal(api.count('me'), checks, 'Only a refusal is a reason to ask');
+
+  // The refused request left before another tab signed in again.
+  assert.equal(await tab.session.endedBy(httpError(401)), false);
+  assert.deepEqual([tab.session.getSnapshot().user, api.count('me')], [anna, checks + 1]);
+
+  api.revoke('anna');
+  assert.equal(await tab.session.endedBy(httpError(401)), true);
+  assert.deepEqual([tab.session.getSnapshot().status, tab.session.getSnapshot().endReason], ['guest', 'expired']);
+});
+
+test('after a refusal an earlier check no longer counts, whenever it is answered', async () => {
+  const { api, browser, anna } = setup();
+  api.tooLateToCancel = true;
+  browser.signIn(anna);
+  const tab = await open(browser);
+  const before = api.fail('me', 'hold');
+  const after = api.fail('me', 'hold');
+  let earlierCheck = 'waiting';
+  void tab.session.refresh().then(({ status }) => { earlierCheck = status; });
+  await settle();
+  api.revoke('anna');
+  const ended = tab.session.endedBy(httpError(401));
+  await settle();
+
+  before.release(); await settle();
+  assert.equal(earlierCheck, 'waiting', 'Whoever asked earlier gets the answer that counts');
+  after.release();
+  assert.equal(await ended, true); await settle();
+  assert.equal(earlierCheck, 'guest');
+  assert.equal(tab.session.getSnapshot().endReason, 'expired');
+});
+
+test('a refused account stays closed until the API can be asked', async () => {
+  const { api, browser, anna } = setup();
+  api.tooLateToCancel = true;
+  browser.signIn(anna);
+  const tab = await open(browser);
+  const { generation } = tab.session.getSnapshot();
+  const before = api.fail('me', 'hold');
+  const earlierCheck = tab.session.refresh(); await settle();
+  api.revoke('anna'); api.offline = true;
+  assert.equal(await tab.session.endedBy(httpError(401)), true);
+  const closed = tab.session.getSnapshot();
+  assert.deepEqual([closed.status, closed.user, closed.expectedUserId, closed.failure], ['unavailable', null, 'anna', 'connection']);
+  before.release(); await earlierCheck;
+  assert.equal(tab.session.getSnapshot(), closed, 'An answer from before the refusal does not open it again');
+
+  api.offline = false;
+  tab.emit('online'); await settle();
+  assert.deepEqual([tab.session.getSnapshot().status, tab.session.getSnapshot().endReason], ['guest', 'expired']);
+  assert.equal(tab.session.getSnapshot().generation, generation, 'What was typed at the checkout stays');
+});
+
 test('signing out clears the account everywhere in the browser', async () => {
   const { api, browser, anna } = setup();
   browser.signIn(anna);
@@ -106,6 +170,20 @@ test('a sign-out nobody could confirm is recognised by the next successful check
   await tab.session.refresh();
   assert.deepEqual([tab.session.getSnapshot().status, tab.session.getSnapshot().endReason], ['guest', 'signed-out']);
   assert.equal(tab.privateDataCleared(), 1);
+});
+
+test('a page refused during a sign-out does not turn it into an ended session', async () => {
+  const { api, browser, anna } = setup();
+  browser.signIn(anna);
+  const tab = await open(browser);
+  const held = api.fail('logout', 'hold');
+  const signingOut = tab.session.signOut(); await settle();
+  assert.equal(await tab.session.endedBy(httpError(401)), true);
+  const { status, endReason, generation } = tab.session.getSnapshot();
+  assert.deepEqual({ status, endReason, generation }, { status: 'guest', endReason: 'signed-out', generation: 1 });
+  held.release();
+  assert.equal(await signingOut, 'signed-out'); await settle();
+  assert.deepEqual([tab.session.getSnapshot().endReason, tab.session.getSnapshot().generation, tab.privateDataCleared()], ['signed-out', 1, 1]);
 });
 
 test('repeated clicks send one sign-out request', async () => {

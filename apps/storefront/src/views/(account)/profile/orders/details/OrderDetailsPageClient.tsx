@@ -12,6 +12,7 @@ import styles from '../OrderDetailsPage.module.css';
 import {
   formatPrice,
 } from '../../../../../lib/demo-store';
+import { accountSession } from '../../../../../lib/account-session';
 import { getAccountOrder, type OrderRecord } from '../../../../../lib/api';
 
 const statusClassMap: Record<string, string> = {
@@ -59,6 +60,7 @@ export default function OrderDetailsPage() {
 
         setOrder(response.order);
       } catch (error) {
+        if (!isMounted || await accountSession.endedBy(error)) return;
         if (!isMounted) return;
 
         setErrorMessage(
