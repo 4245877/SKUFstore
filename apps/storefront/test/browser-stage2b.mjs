@@ -21,7 +21,8 @@ for (const browserLocale of ['uk-UA', 'en-US']) {
     apiCalls.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), method: request.method() });
     if (url.pathname === '/api/catalog/resin-colors' && hideColors) return json({ items: [] });
     if (url.pathname.includes('/analytics')) return json({ ok: true });
-    if (url.pathname === '/api/auth/me') return json({ user: null });
+    // The API has an account's favourites only for the customer /auth/me recognises.
+    if (url.pathname === '/api/auth/me') return json({ user: accountFavorites ? { id: 'editorial-user', username: 'editorial', email: 'editorial@example.invalid', role: 'USER', createdAt: '2026-10-03T00:00:00Z' } : null });
     if (url.pathname === '/api/account/favorites') return accountFavorites ? json({ items: products.slice(0, 2).map(p => ({ ...p, productId: p.id, createdAt: '2026-10-03T00:00:00Z' })) }) : json({ error: 'UNAUTHORIZED' }, 401);
     if (url.pathname === '/api/orders/quote' && request.method() === 'POST') {
       const payload = request.postDataJSON(); quoteCalls.push(payload);

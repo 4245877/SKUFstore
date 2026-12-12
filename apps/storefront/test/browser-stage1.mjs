@@ -147,7 +147,7 @@ try {
   await capture('checkout');
   const confirm = page.getByRole('button', { name: 'Підтвердити замовлення' });
   await confirm.click();
-  await page.getByText('Ціна змінилася. Перевірте оновлене замовлення.').waitFor();
+  await page.getByText('Ціни змінилися. Перевірте оновлену суму й підтвердьте замовлення ще раз.').waitFor();
   assert.equal(createCalls.length, 1);
   assert.ok(await page.evaluate(() => !!localStorage.getItem('skufnya:cart')));
   await page.waitForFunction(() => !document.body.innerText.includes('Перевіряємо ціни та доставку'));
@@ -163,7 +163,7 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('skufnya:cart')), null);
   checks.push('Non-default variant, two resin colors, favorites/storage, cart quote, pickup, checkout 409/review/retry and saved snapshot');
   authenticated = true;
-  for (const [path, heading] of [['/profile/', 'Профиль'], ['/profile/orders/', 'Мои заказы'], ['/profile/orders/details/?id=browser-order', savedOrder.number]]) {
+  for (const [path, heading] of [['/profile/', 'Профіль'], ['/profile/orders/', 'Мої замовлення'], ['/profile/orders/details/?id=browser-order', savedOrder.number]]) {
     await page.goto(base + path);
     await page.getByRole('heading', { name: heading, exact: true }).first().waitFor();
     await capture(path);

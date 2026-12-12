@@ -34,6 +34,8 @@ await context.route('**/*', async route => {
   if (url.pathname === '/api/catalog/resin-colors') return json({ items: snapshot.resinColors || [] });
   const detail = products.find(product => url.pathname === '/api/catalog/products/' + product.slug);
   if (detail) return json(detail);
+  // The API has an account's favourites only for the customer /auth/me recognises.
+  if (url.pathname === '/api/auth/me' && account) return json({ user: { id: 'price-user', username: 'price', email: 'price@example.invalid', role: 'USER', createdAt: '2026-09-17T00:00:00Z' } });
   if (url.pathname === '/api/account/favorites' && account) return json({ items: products.map(p => ({ ...p, productId: p.id, createdAt: '2026-09-17T00:00:00Z' })) });
   if (url.pathname.includes('/auth/') || url.pathname.includes('/account/')) return json({ error: 'UNAUTHORIZED' }, 401);
   if (url.pathname.includes('/analytics')) return json({ ok: true });
