@@ -600,6 +600,74 @@ scenario('session-ended-profile', 'AUTH-01', 'A session ended elsewhere leads to
   await tab.submitLogin(user); await tab.waitForPath('/profile/settings/');
 }, { refusals: [401] });
 
+// ── AUTH-NAV: the way back through the sign-in form ──────────────────────────
+
+const MY_ORDERS = /^\/api\/orders\/my(\/|$)/;
+
+/** A customer, the device they used and the orders they have placed on it through the shop. */
+const customerWithOrders = async (open, ...items) => {
+  const user = await newCustomer();
+  const { tab } = await open();
+  await tab.login(user);
+  const orders = [];
+  for (const item of items) {
+    await tab.fillCart(item);
+    const email = await tab.openCheckout();
+    await tab.submit().click(); await tab.expectPlaced();
+    orders.push(...await ordersOf(email));
+  }
+  assert.deepEqual(orders.map(order => order.userId), items.map(() => user.id), 'The orders must belong to the customer');
+  newAddress();
+  return { user, orders, tab };
+};
+/** This order and no other: the number and the product are unique in the stand. */
+const expectOrder = async (tab, order, item) => {
+  await tab.main.getByRole('heading', { name: order.orderNumber, level: 1, exact: true }).waitFor();
+  await tab.main.getByRole('link', { name: item.title, exact: true }).waitFor();
+};
+
+for (const locale of ['uk', 'en']) {
+  scenario(`auth-nav-order-link-${locale}`, 'AUTH-NAV-01', `A guest follows a link to an order, signs in and sees that very order (${locale})`, async ({ open }) => {
+    const { user, orders: [order, later] } = await customerWithOrders(open, product(13), product(14));
+    const { tab } = await open({ locale });
+    // Every part of the address has to come back as it was written: neither decoded nor encoded once more.
+    const address = `/profile/orders/details/?id=${order.id}&from=e-mail%20%2B%20sms&tag=a%2Fb&tag=100%25#items`;
+    proxy.calls.length = 0;
+    await tab.goto(address); await tab.expectSignInForm(address);
+    assert.deepEqual(proxy.calls.filter(call => MY_ORDERS.test(call.path)), [], 'A guest has no orders to ask for');
+    await tab.submitLogin(user);
+    await expectOrder(tab, order, product(13)); await tab.expectAddress(address);
+    assert.ok(!(await tab.main.innerText()).includes(later.orderNumber), 'The other order must not be mixed up with it');
+    await tab.reload(); await expectOrder(tab, order, product(13)); await tab.expectAddress(address);
+  });
+}
+
+scenario('auth-nav-order-link-stranger', 'AUTH-NAV-01', 'The same link tells another customer nothing about the order', async ({ open }) => {
+  const { user, orders: [order] } = await customerWithOrders(open, product(13));
+  const { tab } = await open();
+  const address = `/profile/orders/details/?id=${order.id}`;
+  await tab.goto(address); await tab.expectSignInForm(address);
+  proxy.calls.length = 0;
+  await tab.submitLogin(await newCustomer());
+  await tab.main.getByRole('heading', { name: tab.t('account.orderNotFound') }).waitFor(); await tab.expectAddress(address);
+  assert.deepEqual(proxy.requests('GET', MY_ORDERS).map(call => `${call.path.split('/').at(-1)} ${call.status}`), [`${order.id} 404`]);
+  const shown = await tab.page.locator('body').innerText();
+  for (const secret of [order.orderNumber, product(13).title, 'Тестовий Покупець', user.lastName]) assert.ok(!shown.includes(secret), `A stranger sees "${secret}"`);
+}, { refusals: [404] });
+
+scenario('auth-nav-order-signed-out', 'AUTH-NAV-01', 'An order closed by a sign-out in another tab can be opened again from the message', async ({ open }) => {
+  const { user, orders: [order], tab } = await customerWithOrders(open, product(13));
+  const address = `/profile/orders/details/?id=${order.id}#items`;
+  const other = await tab.device.newTab();
+  await other.goto(address); await expectOrder(other, order, product(13));
+  await tab.goto('/contacts/'); await (await tab.openSignOutMenu()).click(); await tab.expectSignedIn(false);
+  await other.main.getByText(other.t('auth.signedOutEverywhere')).waitFor();
+  assert.ok(!(await other.page.locator('body').innerText()).includes(order.orderNumber), 'The order must disappear at once');
+  await other.main.getByRole('link', { name: other.t('account.signIn') }).click();
+  await other.expectSignInForm(address); await other.submitLogin(user);
+  await expectOrder(other, order, product(13)); await other.expectAddress(address);
+});
+
 // ── CAT-01 ───────────────────────────────────────────────────────────────────
 
 scenario('catalog-traversal', 'CAT-01', 'Walking every catalogue page shows each product once in every sort order', async ({ tab }) => {

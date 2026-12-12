@@ -10,6 +10,7 @@ import { useSearchParams } from 'next/navigation';
 import { useRouter } from '../../../i18n/navigation';
 import { accountSession } from '../../../lib/account-session';
 import { buildOAuthStartUrl, loginAccount } from '../../../lib/api';
+import { sanitizeReturnTo } from '../../../lib/return-to';
 import {
   IconAlert,
   IconBow,
@@ -69,13 +70,6 @@ function getOAuthErrorMessage(t: Translator, code: string): string {
     default:
       return t('auth.weCouldnTSignYouInWith_176');
   }
-}
-
-function sanitizeReturnTo(value: string | null | undefined) {
-  if (!value) return '/profile';
-  if (!value.startsWith('/')) return '/profile';
-  if (value.startsWith('//')) return '/profile';
-  return value;
 }
 
 /* ─────────────────────────────────────────

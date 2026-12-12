@@ -102,9 +102,7 @@ async function expectSignInInsteadOf(route) {
   answer();
   await page.waitForURL(u => u.pathname === localized('/login/'));
   await settleNetwork();
-  const returnTo = new URL(page.url()).searchParams.get('returnTo');
-  // Only the page is compared: the ?id= of an order link is not carried through the sign-in form.
-  assert.equal(new URL(returnTo, base).pathname, new URL(route, base).pathname, 'The sign-in form must know the way back to ' + route);
+  assert.equal(new URL(page.url()).searchParams.get('returnTo'), route, 'The sign-in form must know the whole way back, including the ?id= of an order link');
   assert.equal(await page.locator('html').getAttribute('lang'), routeLocale);
   await page.locator('form input[name="password"]').waitFor();
   await expectLocalizedPage('/login/');

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import Link, { usePathname, useRouter } from '../../i18n/navigation';
 import { accountSession } from '../../lib/account-session';
+import { signInHref } from '../../lib/return-to';
 import { useAccountSession } from '../../lib/use-account-session';
 import styles from './profile/ProfilePage.module.css';
 
@@ -28,8 +29,7 @@ export default function AccountLayout({
 
   useEffect(() => {
     if (status !== 'guest' || signedOut) return;
-    const suffix = pathname ? `?returnTo=${encodeURIComponent(pathname)}` : '';
-    router.replace(`/login${suffix}`);
+    router.replace(signInHref(pathname));
   }, [status, signedOut, pathname, router]);
 
   if (status === 'account') {
@@ -45,7 +45,7 @@ export default function AccountLayout({
               {signedOut ? t('auth.signedOutEverywhere') : t('account.weCouldnTCheckYourSignIn')}
             </p>
             {signedOut ? (
-              <Link href={`/login?returnTo=${encodeURIComponent(pathname)}`} className={styles.primaryButton}>
+              <Link href={signInHref(pathname)} className={styles.primaryButton}>
                 {t('account.signIn')}
               </Link>
             ) : (

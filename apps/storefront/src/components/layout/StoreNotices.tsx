@@ -6,6 +6,7 @@ import Link, { usePathname } from '../../i18n/navigation';
 import type { Translator } from '../../i18n/translate';
 import { readStored, writeStored } from '../../lib/browser-page';
 import { notices, type Notice, type NoticeText } from '../../lib/notices';
+import { signInHref } from '../../lib/return-to';
 import { useFavorites } from '../../lib/use-favorites';
 import styles from './StoreNotices.module.css';
 
@@ -27,8 +28,7 @@ function NoticeCard({ notice }: { notice: Notice }) {
 
   const { action } = notice;
   // After signing in the customer returns to the page the message appeared on.
-  const href = action?.href === '/login'
-    ? `/login?returnTo=${encodeURIComponent(`${pathname}${window.location.search}`)}` : action?.href;
+  const href = action?.href === '/login' ? signInHref(pathname) : action?.href;
   return (
     <div className={styles.notice} role={notice.tone === 'error' ? 'alert' : undefined}>
       <span className={styles.icon} aria-hidden="true">{ICONS[notice.tone]}</span>

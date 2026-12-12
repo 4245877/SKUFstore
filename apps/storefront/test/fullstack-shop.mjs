@@ -56,6 +56,8 @@ export class Tab {
   reload() { return this.page.reload(); }
   path() { return new URL(this.page.url()).pathname + new URL(this.page.url()).search; }
   waitForPath(route) { return this.page.waitForURL(url => url.pathname === new URL(this.url(route)).pathname); }
+  /** The whole address, character by character: page, query and fragment. */
+  expectAddress(route) { return until(() => this.page.url(), value => value === this.url(route), `The address must be ${this.url(route)}`); }
   button(key, values) { return this.page.getByRole('button', { name: this.t(key, values), exact: true }); }
 
   // Storage
@@ -150,6 +152,15 @@ export class Tab {
     await this.page.waitForURL(url => !url.pathname.includes('/login'));
   }
   async login(user) { await this.goto('/login/'); await this.submitLogin(user); }
+  /** The sign-in form in the language of the site, and the whole address it leads back to. */
+  async expectSignInForm(returnTo) {
+    await this.page.waitForURL(url => url.pathname.endsWith('/login/'));
+    const { pathname, searchParams } = new URL(this.page.url());
+    assert.equal(pathname, new URL(this.url('/login/')).pathname, 'The sign-in form must keep the language of the site');
+    assert.equal(searchParams.get('returnTo'), returnTo, 'The sign-in form must know the whole way back');
+    await this.page.locator('input[name="password"]').waitFor();
+    assert.equal(await this.page.locator('html').getAttribute('lang'), this.device.locale);
+  }
 
   // Checkout
   async fillCart(product, quantity = 1) {
