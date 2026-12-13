@@ -107,7 +107,7 @@
 pnpm --filter storefront typecheck
 pnpm --filter storefront test
 cd apps/storefront
-node test/build-stage2b-fixture.mjs
+STAGE2B_FIXTURE_KEEP=1 node test/build-stage2b-fixture.mjs
 # Предыдущая команда выводит каталог изолированной сборки.
 SMOKE_ROOT=/path/to/fixture/storefront/out node test/browser-catalog-availability.mjs
 ```
