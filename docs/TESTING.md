@@ -62,11 +62,35 @@ MERCHANT_FIXTURE_EMPTY=1 node --experimental-strip-types test/build-stage2b-fixt
 ответы `NEXT_FONT_GOOGLE_MOCKED_RESPONSES`. Настоящие env/production uploads
 в fixture checkout не копируются.
 
-Сохранены browser-stage1/stage2/stage2b, browser-catalog-availability,
-browser-catalog-hydration, browser-price-display и browser-merchant. Их настройки
-`SMOKE_BASE`, `SMOKE_OUTPUT`, locale и пути экспорта задаются в каждом script;
-некоторые имеют production URL по умолчанию. До запуска укажите локальный
-artifact/сервер и fake API. Не запускать write-сценарии против магазина.
+Checkout со сборкой занимает около 300 МБ в `TMPDIR`. Скрипт удаляет его после
+успеха, ошибки, Ctrl+C и SIGTERM; вручную его нужно убирать только после SIGKILL
+или отключения питания. На сервере `/tmp` находится в оперативной памяти:
+укажите в `TMPDIR` каталог на диске.
+
+- `STAGE2B_FIXTURE_OUTPUT=/path/report.json` сохраняет отчёт. После ошибки в нём
+  её текст, запросы сборки к fake API и результат браузера; то же выводится
+  в stderr.
+- `STAGE2B_FIXTURE_KEEP=1` оставляет checkout и печатает его путь последней
+  строкой: для разбора сборки и для `browser-catalog-availability.mjs`. Потом
+  удалите каталог вручную.
+
+Остальные browser scripts проверяют обычный экспорт реального каталога
+(команда сборки выше) и сами подменяют ответы API. Им нужен локальный сервер,
+который отвечает как Pages; он есть в harness, порт задаёт `FULLSTACK_SITE_PORT`:
+
+```bash
+cd apps/storefront
+FULLSTACK_SITE_PORT=54332 node --input-type=module -e "
+  import { startSite } from './test/fullstack-harness.mjs';
+  await startSite(process.cwd() + '/out');"
+```
+
+Это browser-stage1/stage2, browser-catalog-hydration, browser-price-display,
+browser-product-purchase и browser-remaining-improvements; browser-merchant
+поднимает сервер сам. Адрес (`SMOKE_BASE`), снимок каталога сборки
+(`SMOKE_SNAPSHOT`), отчёт (`SMOKE_OUTPUT`), locale и пути экспорта задаются
+в каждом script; у product-purchase и remaining-improvements `SMOKE_OUTPUT` —
+каталог. Указывайте только локальный адрес, не магазин.
 Fixtures с внутренними manufacturing-полями нужны для проверки их исключения
 из публичных HTML/RSC/JS и не являются утечкой настоящих данных.
 
@@ -74,3 +98,38 @@ Fixtures с внутренними manufacturing-полями нужны для 
 живого API с опубликованным сайтом. Workflow публикации запускает аудит
 зависимостей, lint, TypeScript, unit-тесты и export guards до деплоя,
 затем проверяет freshness. Browser scripts запускаются отдельно.
+
+## Полный стенд: `browser-fullstack.mjs`
+
+72 сценария покупателя проходят на статическом экспорте и настоящем API
+с PostgreSQL и Redis: избранное, вход и выход, корзина, оформление, обрывы сети.
+Имитируются сеть между ними и вход через Google, справочники доставки отключены.
+API с одноразовыми базами запускает соседний SKUFnya:
+[docs/TESTING.md](https://github.com/4245877/SKUFnya/blob/main/docs/TESTING.md)
+(закрытый репозиторий). Когда он вывел `STAND READY`:
+
+```bash
+cd apps/storefront
+node --experimental-strip-types test/browser-fullstack.mjs
+```
+
+Скрипт сам собирает витрину в этом checkout (`.next`, `out`); готовый экспорт
+передаёт `FULLSTACK_EXPORT_ROOT`. Он годится, только если собран с API
+`http://localhost:54381`. Выбор сценариев, отчёт и снимки описаны в начале
+скрипта. Полный набор без сборки занимает около пяти минут.
+
+Три сценария `upgrade-*` проверяют переход покупателя с `879461b`, последнего
+релиза до стабилизации, и обратно. Без `FULLSTACK_PREVIOUS_EXPORT_ROOT` они не
+регистрируются, и набор сообщает 69 сценариев. Экспорт того релиза собирается
+при работающем API:
+
+```bash
+git worktree add --detach /path/skufstore-879461b 879461b
+cp apps/storefront/test/fullstack-harness.mjs /path/skufstore-879461b/apps/storefront/test/
+cd /path/skufstore-879461b && pnpm install --frozen-lockfile && cd apps/storefront
+node --input-type=module -e "
+  import { buildExport, startProxy } from './test/fullstack-harness.mjs';
+  const proxy = await startProxy();
+  try { await buildExport(); } finally { await proxy.close(); }"
+# FULLSTACK_PREVIOUS_EXPORT_ROOT=/path/skufstore-879461b/apps/storefront/out
+```

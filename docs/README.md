@@ -2,8 +2,8 @@
 
 Актуальная точка входа — [README проекта](../README.md), команды и зависимости
 проверок — [TESTING.md](TESTING.md). Сверено с кодом и workflow 27.11.2026,
-старые адреса карточек — 11.12.2026. Production API, admin, миграции и backup
-описаны в [SKUFnya/docs](https://github.com/4245877/SKUFnya/blob/main/docs/README.md).
+старые адреса карточек — 11.12.2026, избранное, вход и проверки — 13.12.2026.
+Production API, admin, миграции и backup описаны в [SKUFnya/docs](https://github.com/4245877/SKUFnya/blob/main/docs/README.md).
 
 ## Контракты и реализация
 
@@ -14,7 +14,10 @@
   UK/EN-интерфейс временной недоступности каталога, связанные screenshots.
 - Исходники контрактов: [api.ts](../apps/storefront/src/lib/api.ts),
   [build-snapshot.ts](../apps/storefront/src/lib/build-snapshot.ts),
-  [next.config.ts](../apps/storefront/next.config.ts).
+  [next.config.ts](../apps/storefront/next.config.ts),
+  [favorites.ts](../apps/storefront/src/lib/favorites.ts) — единственный источник
+  избранного, [account-session.ts](../apps/storefront/src/lib/account-session.ts) —
+  состояние входа во всех вкладках.
 
 ## История
 
