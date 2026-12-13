@@ -921,7 +921,8 @@ scenario('checkout-totals', 'CHK-01', 'The customer pays what the page says: del
     assert.equal(others.length, 0); assert.equal(order.grandTotal, expected);
     assert.equal(order.grandTotal, order.subtotal + order.deliveryPrice);
     assert.deepEqual([order.items[0].productId, order.items[0].qty], [item.id, quantity]);
-    assert.ok((await tab.main.innerText()).includes(order.orderNumber), 'The customer must see the order number');
+    // The success page reads the order after it hydrates: wait for the number, do not read once.
+    await until(() => tab.main.innerText(), text => text.includes(order.orderNumber), 'The customer must see the order number');
     assert.deepEqual(await tab.storage(CART_KEY) ?? [], []);
   }
 });
@@ -979,7 +980,7 @@ scenario('checkout-lost-answer', 'CHK-01', 'A lost answer and a plain retry lead
   await tab.submit().click(); await tab.expectPlaced();
   const [order, ...others] = await ordersOf(email);
   assert.equal(others.length, 0); assert.equal(orderKeys().length, 1);
-  assert.ok((await tab.main.innerText()).includes(order.orderNumber));
+  await until(() => tab.main.innerText(), text => text.includes(order.orderNumber), 'The customer must see the order number');
 });
 
 scenario('checkout-lost-answer-edited', 'CHK-01', 'A lost answer, an edit and a retry still leave one order', async ({ tab }) => {
