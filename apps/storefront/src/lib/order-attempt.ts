@@ -13,7 +13,7 @@ const TTL_MS = 24 * 60 * 60 * 1000;
 /** The API looks the key up before it prices the cart, so these answers cover every earlier request too. */
 const AFTER_KEY_LOOKUP = new Set([
   'IDEMPOTENCY_CONFLICT', 'ORDER_PRICE_CHANGED', 'INVALID_ORDER_ITEMS', 'INVALID_CONFIGURATION',
-  'INVALID_RESIN_COLOR', 'MIXED_CURRENCY_ORDER', 'UNSUPPORTED_CONFIGURATION_CURRENCY',
+  'INVALID_RESIN_COLOR', 'MIXED_CURRENCY_ORDER', 'UNSUPPORTED_CONFIGURATION_CURRENCY', 'QUANTITY_LIMIT_EXCEEDED',
 ]);
 
 /** `unresolved`: some request with this key got no conclusive answer, so its order may exist. */

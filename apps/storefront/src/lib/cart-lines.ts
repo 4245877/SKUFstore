@@ -20,13 +20,28 @@ export type CartItem = {
   isAdult?: boolean;
 };
 
+/**
+ * The most of one configuration in one order. The API refuses more:
+ * MAX_CONFIGURATION_QTY in apps/api/src/modules/orders/order-pricing.ts of SKUFnya.
+ */
+export const MAX_LINE_QUANTITY = 100;
+
 export const CART_SELECTION_MESSAGE = 'Уточніть варіант і колір на сторінці товару та додайте його знову.';
 
 export function cartLineKey(item: Pick<CartItem, 'variantId' | 'finish' | 'colorSlug'>) {
   return JSON.stringify([item.variantId, item.finish ?? null, item.colorSlug ?? null]);
 }
 
-/** Never guess a default variant or an AUTO color. Ambiguous lines stay visible. */
+/** Why the line cannot be ordered yet. The buyer corrects it: the shop neither guesses nor cuts. */
+export function cartLineIssue(item: CartItem): 'selection' | 'quantity' | null {
+  if (!item.variantId || item.configurationIssue) return 'selection';
+  return Number.isInteger(item.quantity) && item.quantity >= 1 && item.quantity <= MAX_LINE_QUANTITY ? null : 'quantity';
+}
+
+/**
+ * Never guess a default variant or an AUTO color. Ambiguous lines stay visible. Lines of one
+ * configuration are added up, also above the limit, and a quantity that cannot be read becomes 0.
+ */
 export function normalizeCart(value: unknown): CartItem[] {
   if (!Array.isArray(value)) return [];
   const result: CartItem[] = [];
@@ -34,7 +49,7 @@ export function normalizeCart(value: unknown): CartItem[] {
     if (!raw || typeof raw !== 'object') return;
     const item = { ...raw } as CartItem;
     const legacyId = typeof raw.id === 'string' ? raw.id : '';
-    let issue = raw.configurationIssue;
+    let issue = '';
     if (raw.variantId === undefined) {
       const parts = legacyId.split(':');
       if (parts.length === 3 && parts[0] && ['MONO', 'PAINTED'].includes(parts[1]) && parts[2] && parts[2] !== 'AUTO' && parts[0] !== raw.productId) {
@@ -50,30 +65,26 @@ export function normalizeCart(value: unknown): CartItem[] {
     }
     if (!item.variantId || typeof item.variantId !== 'string' || item.variantId.includes(':') ||
         (item.finish !== undefined && !['MONO', 'PAINTED'].includes(item.finish)) ||
-        (item.finish === 'MONO' && !item.colorSlug) ||
-        !Number.isInteger(raw.quantity) || raw.quantity < 1 || raw.quantity > 100) {
+        (item.finish === 'MONO' && !item.colorSlug)) {
       issue = CART_SELECTION_MESSAGE;
     }
-    item.quantity = Number.isInteger(raw.quantity) && raw.quantity > 0 ? raw.quantity : 1;
+    item.quantity = Number.isSafeInteger(raw.quantity) && raw.quantity > 0 ? raw.quantity : 0;
     item.price = Number.isFinite(raw.price) && raw.price >= 0 ? raw.price : 0;
     item.slug = typeof raw.slug === 'string' ? raw.slug : '';
     item.name = typeof raw.name === 'string' ? raw.name : 'Товар кошика';
     item.configurationIssue = issue || undefined;
     item.id = issue ? legacyId || `unresolved-${index}` : cartLineKey(item);
     const existing = !issue && result.find((entry) => !entry.configurationIssue && entry.id === item.id);
-    if (existing && existing.quantity + item.quantity <= 100) {
-      existing.quantity += item.quantity;
-    } else {
-      if (existing) { item.id += `:${index}`; item.configurationIssue = CART_SELECTION_MESSAGE; }
-      result.push(item);
-    }
+    if (existing) existing.quantity += item.quantity;
+    else result.push(item);
   });
   return result;
 }
 
 export function cartOrderItems(items: CartItem[]): CreateOrderInput['items'] {
   return items.map((item) => {
-    if (!item.variantId || item.configurationIssue) throw new Error(CART_SELECTION_MESSAGE);
+    const issue = cartLineIssue(item);
+    if (issue) throw new Error(`The cart line cannot be ordered: ${issue}`);
     return { variantId: item.variantId, productId: item.productId, finish: item.finish,
       colorSlug: item.colorSlug, qty: item.quantity };
   });

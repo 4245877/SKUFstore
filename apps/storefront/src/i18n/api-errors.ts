@@ -1,4 +1,5 @@
 import type { Translator, TranslationKey } from './translate.ts';
+import { MAX_LINE_QUANTITY } from '../lib/cart-lines.ts';
 import { ApiConnectionError } from '../lib/catalog-errors.ts';
 
 // API uses payload.error for its stable code. The transport retains message/details
@@ -33,6 +34,10 @@ export function apiErrorCode(error: unknown): string | undefined {
 
 export function presentApiError(t: Translator, error: unknown): string {
   const code = apiErrorCode(error);
+  if (code === 'QUANTITY_LIMIT_EXCEEDED') {
+    const limit = (error as { payload?: { details?: { limit?: unknown } } }).payload?.details?.limit;
+    return t('errors.cartQuantity', { max: Number(limit) || MAX_LINE_QUANTITY });
+  }
   if (code && Object.hasOwn(ERROR_KEYS, code)) return t(ERROR_KEYS[code] as 'errors.generic');
   const status = (error as { status?: number } | null)?.status;
   if (status === 429) return t('errors.rateLimit');

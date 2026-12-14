@@ -1,6 +1,6 @@
 import { presentDefaultSubtitle } from '../lib/variant-presentation.ts';
 import type { OrderConfigurationSnapshot } from '../lib/api.ts';
-import type { CartItem } from '../lib/cart-lines.ts';
+import { MAX_LINE_QUANTITY, type CartItem, type cartLineIssue } from '../lib/cart-lines.ts';
 import { LOCALE_PRESENTATION, type PublishedLocale } from './locales.ts';
 import { getTranslator, type Translator, type TranslationKey } from './translate.ts';
 
@@ -72,6 +72,10 @@ export function presentItemSubtitle(t: Translator, subtitle?: string | null, sna
   if (text === source) return translated;
   const suffix = ` · ${source}`;
   return text.endsWith(suffix) ? text.slice(0, -suffix.length) + ` · ${translated}` : text;
+}
+
+export function presentCartIssue(t: Translator, issue: NonNullable<ReturnType<typeof cartLineIssue>>): string {
+  return issue === 'quantity' ? t('errors.cartQuantity', { max: MAX_LINE_QUANTITY }) : t('errors.cartSelection');
 }
 
 /** Current cart selections can precede a quote. Translate only their generated UI suffix. */

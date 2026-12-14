@@ -78,7 +78,7 @@ test('a refusal after a lost answer says nothing about the first request', async
     assert.equal(await failWith(refusal(status, code)), 'unknown', String(code ?? status));
   }
   // These answers come after the API has looked the key up, so there is no earlier order either.
-  for (const code of ['ORDER_PRICE_CHANGED', 'INVALID_ORDER_ITEMS', 'INVALID_CONFIGURATION', 'INVALID_RESIN_COLOR']) {
+  for (const code of ['ORDER_PRICE_CHANGED', 'INVALID_ORDER_ITEMS', 'INVALID_CONFIGURATION', 'INVALID_RESIN_COLOR', 'QUANTITY_LIMIT_EXCEEDED']) {
     clearOrderAttempt();
     await failWith(lost());
     await failWith(refusal(code === 'ORDER_PRICE_CHANGED' ? 409 : 400, code));

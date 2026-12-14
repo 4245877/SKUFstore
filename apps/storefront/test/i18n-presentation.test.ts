@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { apiErrorCode, presentApiError } from '../src/i18n/api-errors.ts';
-import { formatLocaleDate, orderStatusLabel, countNoun, formatDayCount, orderPaymentLabel, presentConfiguration, presentItemSubtitle, presentCartItemSubtitle } from '../src/i18n/presentation.ts';
+import { formatLocaleDate, orderStatusLabel, countNoun, formatDayCount, orderPaymentLabel, presentConfiguration, presentItemSubtitle, presentCartIssue, presentCartItemSubtitle } from '../src/i18n/presentation.ts';
 import { getTranslator } from '../src/i18n/translate.ts';
 import { localizeHref, switchLocalePath, localeSwitcherDestination } from '../src/i18n/paths.ts';
 
@@ -25,6 +25,17 @@ describe('localized API error presentation', () => {
       }
     }
     assert.equal(apiErrorCode({ payload: { error: 'INVALID_CREDENTIALS' } }), 'INVALID_CREDENTIALS');
+  });
+
+  it('names the quantity limit, which is the one of the API when the two differ', () => {
+    for (const locale of ['uk', 'en'] as const) {
+      const t = getTranslator(locale);
+      const refusal = (details?: unknown) => ({ status: 400, payload: { ...sourceError, error: 'QUANTITY_LIMIT_EXCEEDED', details } });
+      assert.equal(presentApiError(t, refusal({ index: 0, limit: 50 })), t('errors.cartQuantity', { max: 50 }));
+      for (const details of [undefined, null, {}, { limit: 'x' }]) assert.equal(presentApiError(t, refusal(details)), t('errors.cartQuantity', { max: 100 }));
+      assert.equal(presentCartIssue(t, 'quantity'), t('errors.cartQuantity', { max: 100 }));
+      assert.equal(presentCartIssue(t, 'selection'), t('errors.cartSelection'));
+    }
   });
 
   it('returns safe generic copy for unknown and inherited-property codes', () => {

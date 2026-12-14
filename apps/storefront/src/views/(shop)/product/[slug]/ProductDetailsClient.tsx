@@ -31,7 +31,7 @@ import {
   reconcileSelectedColorSlug,
   resolveSelectedColor,
 } from '../../../../lib/resin-colors';
-import { cartLineKey } from '../../../../lib/cart-lines';
+import { cartLineKey, MAX_LINE_QUANTITY } from '../../../../lib/cart-lines';
 import { buildProductGalleryImages as buildGalleryImages, pickDefaultProductVariant } from '../../../../lib/product-offer';
 import { buildAgeVerifyPath, isAgeVerifiedClient } from '../../../../lib/age-gate';
 import { IconBag, IconBow, IconHeart, IconShare } from '../../../../components/icons';
@@ -486,6 +486,8 @@ function QuantitySelector({
           +
         </button>
       </div>
+
+      {value >= max ? <p className={styles.quantityNote} role="status">{t('shop.quantityLimit', { max })}</p> : null}
     </div>
   );
 }
@@ -770,6 +772,8 @@ function ProductInfo({
   const [quantity, setQuantity] = useState(1);
   const wishAdded = useIsFavorite(product.id);
   const [cartAdded, setCartAdded] = useState(false);
+  // How many the cart held when the last click could not add any more.
+  const [refusedAt, setRefusedAt] = useState<number | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
 
   const basePrice = selectedVariant?.price ?? product.priceFrom;
@@ -781,7 +785,7 @@ function ProductInfo({
     configurationPrice(basePrice, finishOption.priceDelta +
       (selectedFinish === 'MONO' ? selectedColorPriceDelta : 0));
 
-  const maxQty = 99;
+  useEffect(() => setRefusedAt(null), [quantity, selectedVariant?.id, selectedColor?.slug]);
 
   const subtitle = useMemo(() => {
     return (
@@ -815,7 +819,6 @@ function ProductInfo({
 
     if (!selectedVariant || selectedVariant.isActive === false || selectedFinish !== 'MONO' || !selectedColor) return;
 
-    const safeQuantity = Math.max(1, Math.min(quantity, maxQty));
     const sourceProduct = getSourceProductPresentation(product);
     const cartTitle = selectedVariant
       ? `${sourceProduct.title} — ${variantDisplayName(selectedVariant, t)}`
@@ -831,14 +834,14 @@ function ProductInfo({
       colorSlug: selectedColor.slug };
     const cartLineId = cartLineKey(selection);
 
-    addCartItem({
+    const { added, inCart } = addCartItem({
       id: cartLineId,
       ...selection,
       productId: product.id,
       slug: product.slug,
       name: cartTitle,
       price: finalPrice,
-      quantity: safeQuantity,
+      quantity,
       currency: displayCurrency,
       subtitle: [
         selectedMeta || subtitle,
@@ -855,8 +858,9 @@ function ProductInfo({
       isAdult: product.isAdult,
     });
 
-    setCartAdded(true);
-    window.setTimeout(() => setCartAdded(false), 1800);
+    setRefusedAt(added ? null : inCart);
+    setCartAdded(added);
+    if (added) window.setTimeout(() => setCartAdded(false), 1800);
   }
 
   async function handleShare() {
@@ -925,7 +929,7 @@ function ProductInfo({
       )}
 
       {!selectedColor ? <p role="alert">{t('shop.chooseAnAvailableColorBeforeAddingTo')}</p> : null}
-      <QuantitySelector value={quantity} onChange={setQuantity} max={maxQty} />
+      <QuantitySelector value={quantity} onChange={setQuantity} max={MAX_LINE_QUANTITY} />
 
       {/* Вкладки винесено на рівень сторінки (на всю ширину під гридом) */}
       <div className={styles.actions}>
@@ -945,6 +949,8 @@ function ProductInfo({
               {t('shop.addToCart')} </>
           )}
         </button>
+
+        {refusedAt !== null ? <p role="alert">{t('shop.quantityNotAdded', { count: refusedAt, max: MAX_LINE_QUANTITY })}</p> : null}
 
         <div className={styles.btnRow}>
           <button

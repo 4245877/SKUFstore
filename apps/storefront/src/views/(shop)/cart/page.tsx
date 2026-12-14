@@ -1,6 +1,6 @@
 'use client';
 
-import { countNoun, presentCartItemSubtitle } from '../../../i18n/presentation';
+import { countNoun, presentCartIssue, presentCartItemSubtitle } from '../../../i18n/presentation';
 import { useI18n } from '../../../i18n/client';
 import type { Translator } from '../../../i18n/translate';
 import Link from '../../../i18n/navigation';
@@ -26,6 +26,7 @@ import {
 } from "../../../lib/demo-store";
 
 import ApiAssistance from '../../../components/catalog/ApiAssistance';
+import { cartLineIssue, MAX_LINE_QUANTITY } from "../../../lib/cart-lines";
 import { useCartQuote } from "../../../lib/use-cart-quote";
 import { IconCart } from "../../../components/icons";
 import styles from "./CartPage.module.css";
@@ -160,6 +161,7 @@ function CartItemRow({ item, onQtyChange, onRemove }: CartItemRowProps) {
   const currency = item.currency ?? "UAH";
   const subtotal = item.price * item.quantity;
   const subtitle = presentCartItemSubtitle(t, item);
+  const issue = cartLineIssue(item);
   const seriesLabel = item.series || subtitle || DEFAULT_SERIES_LABEL(t);
   const imageSrc = item.imageUrl ? resolveMediaUrl(item.imageUrl) : null;
   const productHref = `/product/${item.slug}`;
@@ -194,7 +196,8 @@ function CartItemRow({ item, onQtyChange, onRemove }: CartItemRowProps) {
           </Link>
 
           <div className={styles.cartItemMeta}>
-            {item.configurationIssue ? <p role="alert">{t('errors.cartSelection')}</p> : null}
+            {issue ? <p className={styles.cartItemNote} role="alert">{presentCartIssue(t, issue)}</p> : null}
+            {!issue && item.quantity === MAX_LINE_QUANTITY ? <p className={styles.cartItemNote} role="status">{t('shop.quantityLimit', { max: MAX_LINE_QUANTITY })}</p> : null}
             {subtitle && subtitle !== item.series ? (
               <span className={styles.cartItemTag}>{subtitle}</span>
             ) : null}
@@ -228,6 +231,7 @@ function CartItemRow({ item, onQtyChange, onRemove }: CartItemRowProps) {
             type="button"
             className={styles.qtyBtn}
             aria-label={PAGE_COPY(t).cart.quantityIncrease}
+            disabled={item.quantity >= MAX_LINE_QUANTITY}
             onClick={() => onQtyChange(item.id, item.quantity + 1)}
           >
             +

@@ -918,6 +918,8 @@ export const uiUk = {
   "shop.color": "Колір",
   "shop.decreaseQuantity": "Зменшити кількість",
   "shop.increaseQuantity": "Збільшити кількість",
+  "shop.quantityLimit": "Не більше {max} однакових фігурок в одному замовленні.",
+  "shop.quantityNotAdded": "Не додано: у кошику вже {count} шт. такої фігурки, а в одному замовленні може бути не більше {max}.",
   "shop.description": "Опис",
   "shop.specifications": "Характеристики",
   "shop.deliveryAndPayment": "Доставка і оплата",

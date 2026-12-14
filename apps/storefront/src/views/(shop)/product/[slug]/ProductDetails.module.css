@@ -620,6 +620,7 @@
 /* ── Вибір кількості ────────────────────── */
 .quantitySection {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
   margin-bottom: 24px;
@@ -630,6 +631,14 @@
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+.quantityNote {
+  flex: 1 1 200px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
 }
 
 .quantityControl {

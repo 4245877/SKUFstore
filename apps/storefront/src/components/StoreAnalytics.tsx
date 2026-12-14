@@ -61,7 +61,8 @@ function sendSnapshot() {
     visitorId: getVisitorId(),
     cart: {
       itemQuantity: getCartItemsCount(items),
-      lineCount: items.length,
+      // The API expects at least one piece per line; a line without a quantity is not a choice yet.
+      lineCount: items.filter((item) => item.quantity > 0).length,
     },
   });
 

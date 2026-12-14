@@ -918,6 +918,8 @@ export const uiEn = {
   "shop.color": "Color",
   "shop.decreaseQuantity": "Decrease quantity",
   "shop.increaseQuantity": "Increase quantity",
+  "shop.quantityLimit": "Up to {max} identical figures per order.",
+  "shop.quantityNotAdded": "Not added: your cart already has {count} of this figure, and one order can include up to {max}.",
   "shop.description": "Description",
   "shop.specifications": "Specifications",
   "shop.deliveryAndPayment": "Delivery and payment",

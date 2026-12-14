@@ -109,6 +109,7 @@ export const en = {
   "checkout.placeAnother": "Place another order",
 
   "errors.cartSelection": "Choose the variant and color on the product page, then add the item again.",
+  "errors.cartQuantity": "One order can include 1 to {max} identical figures. Change the quantity.",
   "errors.codeTooManyAttempts": "Too many incorrect attempts. Request a new verification code.",
   "errors.emailDelivery": "We couldn't send the verification email. Try again later or contact support.",
   "errors.generic": "We couldn’t complete this request. Please try again.",

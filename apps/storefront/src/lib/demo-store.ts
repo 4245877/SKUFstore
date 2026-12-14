@@ -1,5 +1,5 @@
 import { readPrivateSession, writePrivateSession, clearPrivateOrderData } from './private-session.ts';
-import { normalizeCart, type CartItem } from './cart-lines.ts';
+import { MAX_LINE_QUANTITY, normalizeCart, type CartItem } from './cart-lines.ts';
 export type { CartItem } from './cart-lines.ts';
 
 export type DeliveryMethod =
@@ -225,29 +225,25 @@ export function clearCart() {
   emitCartChanged();
 }
 
-export function addCartItem(item: CartItem) {
+/** Adds the whole quantity or, above the limit, nothing: the buyer must not get less than was confirmed. */
+export function addCartItem(item: CartItem): { added: boolean; inCart: number } {
   item = normalizeCart([item])[0];
   const nextItems = [...readCart()];
-  const normalizedQuantity = Math.max(1, Math.min(99, item.quantity));
 
   const existingIndex = nextItems.findIndex((entry) => entry.id === item.id);
+  const inCart = existingIndex >= 0 ? nextItems[existingIndex].quantity : 0;
+  const quantity = inCart + item.quantity;
+
+  if (quantity > MAX_LINE_QUANTITY) return { added: false, inCart };
 
   if (existingIndex >= 0) {
-    const existing = nextItems[existingIndex];
-    nextItems[existingIndex] = {
-      ...existing,
-      ...item,
-      quantity: Math.min(99, existing.quantity + normalizedQuantity),
-    };
+    nextItems[existingIndex] = { ...nextItems[existingIndex], ...item, quantity };
   } else {
-    nextItems.unshift({
-      ...item,
-      quantity: normalizedQuantity,
-    });
+    nextItems.unshift(item);
   }
 
   writeCart(nextItems);
-  return nextItems;
+  return { added: true, inCart: quantity };
 }
 
 export function getCartSubtotal(items: CartItem[]) {
@@ -255,16 +251,11 @@ export function getCartSubtotal(items: CartItem[]) {
 }
 
 export function updateCartItemQuantity(id: string, quantity: number) {
-  const nextItems = readCart()
-    .map((item) =>
-      item.id === id
-        ? {
-            ...item,
-            quantity: Math.max(1, Math.min(99, quantity)),
-          }
-        : item,
-    )
-    .filter((item) => item.quantity > 0);
+  const nextItems = readCart().map((item) =>
+    item.id === id
+      ? { ...item, quantity: Math.max(1, Math.min(MAX_LINE_QUANTITY, quantity)) }
+      : item,
+  );
 
   writeCart(nextItems);
   return nextItems;
