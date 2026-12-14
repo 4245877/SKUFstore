@@ -3,7 +3,7 @@ import { presentApiError } from '../../../i18n/api-errors';
 
 import { presentCartItemSubtitle } from '../../../i18n/presentation';
 import { useI18n } from '../../../i18n/client';
-import type { Translator } from '../../../i18n/translate';
+import type { Translator, TranslationKey } from '../../../i18n/translate';
 import Link from '../../../i18n/navigation';
 
 import { IconCart } from "../../../components/icons";
@@ -57,6 +57,7 @@ import { useCartQuote } from "../../../lib/use-cart-quote";
 
 import { cartOrderItems, orderCartItems } from "../../../lib/cart-lines";
 import { readCheckoutDraft, saveCheckoutDraft, clearCheckoutDraft } from "../../../lib/checkout-draft";
+import { invalidContactField, refusedContactField, type ContactField } from "../../../lib/checkout-rules";
 
 import CheckoutProblem, { type Problem } from "./CheckoutProblem";
 import { NovaPoshtaPicker } from "./NovaPoshtaPicker";
@@ -199,8 +200,14 @@ function toStoredOrder(
 
 }
 
+const FIELD_MESSAGES = {
+  fullName: 'shop.enterYourFirstAndLastName', email: 'shop.checkYourEmailAddress', phone: 'shop.checkYourPhoneNumber',
+  city: 'shop.enterYourCityOrTown', address: 'shop.enterAnAddressOrBranch',
+} as const satisfies Record<ContactField, TranslationKey>;
+
 function getErrorMessage(t: Translator, error: unknown) {
-  return presentApiError(t, error);
+  const field = refusedContactField(error);
+  return field ? t(FIELD_MESSAGES[field]) : presentApiError(t, error);
 }
 
 function validateForm(t: Translator, values: CheckoutFormValues, items: CartItem[]) {
@@ -211,39 +218,11 @@ function validateForm(t: Translator, values: CheckoutFormValues, items: CartItem
 
   }
 
-  if (!values.fullName.trim()) {
+  const field = invalidContactField(values);
 
-    return t('shop.enterYourFirstAndLastName');
+  if (field) {
 
-  }
-
-  if (!values.email.trim()) {
-
-    return t('shop.enterYourEmail');
-
-  }
-
-  if (!/^\S+@\S+\.\S+$/.test(values.email.trim())) {
-
-    return t('shop.checkYourEmailAddress');
-
-  }
-
-  if (values.phone.replace(/\D/g, "").length < 10) {
-
-    return t('shop.checkYourPhoneNumber');
-
-  }
-
-  if (!values.city.trim()) {
-
-    return t('shop.enterYourCityOrTown');
-
-  }
-
-  if (!values.address.trim()) {
-
-    return t('shop.enterAnAddressOrBranch');
+    return t(FIELD_MESSAGES[field]);
 
   }
 
