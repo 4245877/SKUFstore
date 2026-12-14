@@ -22,12 +22,15 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const FAVORITE = /^\/api\/account\/favorites\/[^/]+$/;
 const FAVORITES = /^\/api\/account\/favorites$/;
 const ORDERS = /^\/api\/orders$/;
+const QUOTE = /^\/api\/orders\/quote$/;
 const ME = /^\/api\/auth\/me$/;
 const LOGOUT = /^\/api\/auth\/logout$/;
 
 const previousRoot = process.env.FULLSTACK_PREVIOUS_EXPORT_ROOT && path.resolve(process.env.FULLSTACK_PREVIOUS_EXPORT_ROOT);
 const proxy = await startProxy();
 proxy.reset(`10.255.${randomInt(0, 255)}.${randomInt(1, 255)}`); // the build
+// The previous run on this stand may have ended with a changed price or title.
+await control('catalog/restore');
 const root = path.resolve(process.env.FULLSTACK_EXPORT_ROOT || await buildExport());
 const site = await startSite(root);
 // No other host can be found: a sign-in that went past the imitated Google would fail, not reach the real one.
@@ -61,7 +64,13 @@ const newCustomer = async (...favorites) => {
 };
 const expectDatabase = (user, items, message = 'The database must hold exactly these favourites') =>
   until(() => control('favorites/list', { userId: user.id }), sameSet(items.map(item => item.id)), message);
+/** A cart line as the release of December 2026 stored it. */
+const cartLine = (item, quantity) => {
+  const selection = { variantId: item.variants[0].id, finish: 'MONO', colorSlug: 'ivory' };
+  return { id: JSON.stringify(Object.values(selection)), ...selection, productId: item.id, slug: item.slug, name: item.title, price: item.priceFrom, quantity, currency: 'UAH' };
+};
 const ordersOf = email => control('orders/list', { email });
+const notificationsOf = email => control('notifications/list', { email });
 /** Every write to favourites the API has answered or lost since the scenario began. */
 const writes = item => proxy.calls.filter(call => !call.preflight && ['POST', 'DELETE'].includes(call.method) && call.path.endsWith(`/favorites/${item.id}`));
 
@@ -1062,6 +1071,138 @@ scenario('checkout-english-phone', 'CHK-01', 'Checkout messages are translated a
   assert.equal((await ordersOf(email)).length, 1);
 }, { refusals: [409] });
 
+// ── ORD-01 ───────────────────────────────────────────────────────────────────
+
+const BLACK = { slug: 'stand-black', name: 'Тестовий чорний', priceDelta: 100 };
+
+scenario('order-color-to-order', 'ORD-01', 'A color that is made to order is marked and can be ordered', async ({ tab }) => {
+  const item = product(14);
+  await control('catalog/color', { slug: BLACK.slug, isInStock: false });
+  await tab.openProduct(item);
+  await tab.color(BLACK.name).filter({ hasText: tab.t('color.madeToOrder') }).click(); await tab.addToCart();
+  const email = await tab.openCheckout(); await tab.expectTotal(item.priceFrom + BLACK.priceDelta);
+  await tab.submit().click(); await tab.expectPlaced();
+  const [order, ...others] = await ordersOf(email);
+  assert.deepEqual([others.length, order.grandTotal, order.items[0].configurationSnapshot.color.slug], [0, item.priceFrom + BLACK.priceDelta, BLACK.slug]);
+  assert.equal((await notificationsOf(email)).length, 1);
+});
+
+scenario('order-color-hidden', 'ORD-01', 'A color hidden after its price was shown: no order, no notification, the cart stays', async ({ tab }) => {
+  const item = product(14);
+  await tab.openProduct(item); await tab.color(BLACK.name).click(); await tab.addToCart();
+  const email = await tab.openCheckout();
+  const cart = await tab.storage(CART_KEY);
+  await control('catalog/color', { slug: BLACK.slug, isActive: false });
+  await tab.submit().click(); await tab.expectProblem(['checkout.notPlaced', 'errors.unavailable'], [POSSIBLE_ORDER]);
+  assert.deepEqual([await ordersOf(email), await notificationsOf(email), await tab.storage(CART_KEY)], [[], [], cart]);
+  // Neither a cart opened later nor the product page offers it any more.
+  await tab.goto('/cart/'); await tab.main.getByText(tab.t('errors.unavailable')).waitFor();
+  await tab.openProduct(item); await until(() => tab.color(BLACK.name).count(), count => count === 0, 'A hidden color must not be offered');
+  await control('catalog/color', { slug: BLACK.slug, isActive: true });
+  await tab.goto('/checkout/'); await tab.expectPriced(); await tab.submit().click(); await tab.expectPlaced();
+  assert.deepEqual([(await ordersOf(email)).length, (await notificationsOf(email)).length, orderKeys().length], [1, 1, 1]);
+}, { refusals: [400] });
+
+scenario('order-color-hidden-retry', 'ORD-01', 'A lost answer is asked for again after the color was hidden: the one order comes back', async ({ tab }) => {
+  await tab.openProduct(product(14)); await tab.color(BLACK.name).click(); await tab.addToCart();
+  const email = await tab.openCheckout();
+  proxy.fail('POST', ORDERS, 'lose');
+  await tab.submit().click(); await tab.expectProblem([POSSIBLE_ORDER]);
+  await control('catalog/color', { slug: BLACK.slug, isActive: false });
+  await tab.submit().click(); await tab.expectPlaced();
+  assert.deepEqual([(await ordersOf(email)).length, (await notificationsOf(email)).length, orderKeys().length], [1, 1, 1]);
+});
+
+scenario('order-without-stock', 'ORD-01', 'PREORDER, BACKORDER and an empty shelf do not stop an order', async ({ tab }) => {
+  for (const [item, saleType] of [[product(15), 'PREORDER'], [product(16), 'BACKORDER'], [product(17), 'IN_STOCK']]) {
+    newAddress();
+    await control('catalog/sale', { productId: item.id, saleType, stockQty: 0 });
+    await tab.fillCart(item);
+    const email = await tab.openCheckout(); await tab.submit().click(); await tab.expectPlaced();
+    assert.deepEqual((await ordersOf(email)).map(order => order.items[0].productId), [item.id], saleType);
+  }
+});
+
+// ── CHK-04 ───────────────────────────────────────────────────────────────────
+
+scenario('checkout-contacts', 'CHK-04', 'The form explains wrong details in its language, the order holds them in one form', async ({ open }) => {
+  for (const [options, payment, paymentMethod] of [[{}, 'content.60AdvancePayment', 'partial-prepayment'],
+    [{ locale: 'en', viewport: MOBILE }, 'content.fullAdvancePayment', 'full-prepayment']]) {
+    const { tab } = await open(options);
+    newAddress();
+    await tab.fillCart(product(13));
+    const email = await tab.openCheckout(); await tab.payment(payment).check();
+    const sent = proxy.requests('POST', ORDERS).length;
+    for (const [field, wrong, message] of [
+      [tab.nameField(), '   ', 'shop.enterYourFirstAndLastName'], [tab.nameField(), 'Я', 'shop.enterYourFirstAndLastName'], [tab.nameField(), '---', 'shop.enterYourFirstAndLastName'],
+      [tab.phoneField(), '+380 50 111 22', 'shop.checkYourPhoneNumber'], [tab.phoneField(), 'тел. 050 111 22 33', 'shop.checkYourPhoneNumber'], [tab.phoneField(), '123456789012345678', 'shop.checkYourPhoneNumber']]) {
+      const right = await field.inputValue();
+      await field.fill(wrong); await tab.submit().click(); await tab.expectProblem([message], [POSSIBLE_ORDER]);
+      await field.fill(right); await until(() => tab.problem().count(), count => count === 0, 'An edit answers the problem');
+    }
+    assert.equal(proxy.requests('POST', ORDERS).length, sent, 'Wrong details are not sent');
+    await tab.nameField().fill("  Мар'яна   Нечуй-Левицька "); await tab.phoneField().fill('8 (050) 111-22-33');
+    await tab.submit().click(); await tab.expectPlaced();
+    const orders = (await ordersOf(email)).map(order => [order.fullName, order.phone, order.paymentMethod, order.status]);
+    assert.deepEqual(orders, [["Мар'яна Нечуй-Левицька", '+380501112233', paymentMethod, 'PENDING']]);
+  }
+});
+
+scenario('checkout-contacts-refused', 'CHK-04', 'A field that only the API refuses is named too', async ({ tab }) => {
+  await tab.fillCart(product(13));
+  const email = await tab.openCheckout();
+  await tab.emailField().fill(email.replace('@', '..x@'));
+  await tab.submit().click(); await tab.expectProblem(['checkout.notPlaced', 'shop.checkYourEmailAddress'], [POSSIBLE_ORDER, 'errors.validation']);
+  await tab.emailField().fill(email); await tab.submit().click(); await tab.expectPlaced();
+  assert.deepEqual([(await ordersOf(email)).length, orderKeys().length], [1, 1]);
+}, { refusals: [400] });
+
+// ── CART-01 ──────────────────────────────────────────────────────────────────
+
+const LIMIT = ['shop.quantityLimit', { max: 100 }];
+const WRONG_QUANTITY = ['errors.cartQuantity', { max: 100 }];
+
+scenario('cart-limit', 'CART-01', 'One hundred is the limit of the product page, the cart, the price and the order', async ({ tab }) => {
+  const item = product(12);
+  const shown = key => tab.main.getByText(tab.t(...key));
+  await tab.openProduct(item);
+  await tab.chooseQuantity(60); await tab.addToCart();
+  // Another 60 would make 120: nothing is added, and nothing is said to be.
+  await tab.button('shop.addedToCart').waitFor({ state: 'detached' });
+  await tab.button('shop.addToCart').click(); await shown(['shop.quantityNotAdded', { count: 60, max: 100 }]).waitFor();
+  assert.deepEqual([await tab.button('shop.addedToCart').count(), (await tab.storage(CART_KEY)).map(line => line.quantity)], [0, [60]]);
+  await tab.chooseQuantity(100); await shown(LIMIT).waitFor();
+  assert.deepEqual([await tab.button('shop.increaseQuantity').isDisabled(), await shown(['shop.quantityNotAdded', { count: 60, max: 100 }]).count()], [true, 0]);
+  await tab.chooseQuantity(39); await tab.addToCart();
+  await tab.goto('/cart/'); await tab.expectInCart(item, 99);
+  await tab.changeInCart(item, 'shop.increase').click(); await tab.expectInCart(item, 100); await shown(LIMIT).waitFor();
+  assert.equal(await tab.changeInCart(item, 'shop.increase').isDisabled(), true);
+  const email = await tab.openCheckout(); await tab.expectTotal(item.priceFrom * 100);
+  await tab.submit().click(); await tab.expectPlaced();
+  const orders = (await ordersOf(email)).map(order => [order.grandTotal, order.items.map(line => [line.qty, line.totalPrice])]);
+  assert.deepEqual(orders, [[item.priceFrom * 100, [[100, item.priceFrom * 100]]]]);
+});
+
+scenario('cart-old-quantities', 'CART-01', 'A stored quantity that cannot be ordered is neither cut nor guessed', async ({ open }) => {
+  const { tab } = await open({ locale: 'en', viewport: MOBILE });
+  const item = product(12);
+  for (const [quantities, found, change, ordered] of [[[150], 150, 'shop.decrease', 100], [[60, 60], 120, 'shop.decrease', 100], [[2.5], 0, 'shop.increase', 1], [[-3], 0, 'shop.increase', 1]]) {
+    newAddress();
+    await tab.seed(quantities.map(quantity => cartLine(item, quantity)), CART_KEY);
+    const asked = proxy.requests('POST', QUOTE).length;
+    await tab.goto('/checkout/'); await tab.main.getByText(tab.t(...WRONG_QUANTITY)).waitFor();
+    assert.equal(await tab.submit().isDisabled(), true);
+    await tab.goto('/cart/'); await tab.expectInCart(item, found);
+    await tab.cartRow(item).getByRole('alert').filter({ hasText: tab.t(...WRONG_QUANTITY) }).waitFor();
+    assert.equal(proxy.requests('POST', QUOTE).length, asked, 'There is nothing to price yet');
+    assert.ok(await tab.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Nothing may stick out of the screen');
+    await tab.changeInCart(item, change).click(); await tab.expectInCart(item, ordered);
+    const email = await tab.openCheckout(); await tab.expectTotal(item.priceFrom * ordered);
+    await tab.submit().click(); await tab.expectPlaced();
+    assert.deepEqual((await ordersOf(email)).map(order => order.items.map(line => line.qty)), [[ordered]]);
+  }
+});
+
 // ── Replacing the previous release ───────────────────────────────────────────
 
 if (previousRoot) {
@@ -1090,6 +1231,21 @@ if (previousRoot) {
     await tab.openFavorites(); await tab.expectListed([first, second]); await tab.expectCounter(2);
     const email = await tab.openCheckout(); await tab.submit().click(); await tab.expectPlaced();
     assert.equal((await ordersOf(email)).length, 1);
+  }, replaced);
+
+  scenario('upgrade-cart', 'CART-01', 'Lines that the previous release blocked because of their quantity can be corrected and ordered', async ({ tab }) => {
+    const [item, other] = [product(12), product(15)];
+    await tab.seed([cartLine(item, 60), cartLine(item, 60), cartLine(other, 150)], CART_KEY);
+    site.root = previousRoot;
+    await tab.goto('/cart/');
+    await until(() => tab.storage(CART_KEY), lines => lines.filter(line => line.configurationIssue).length === 2, 'The previous release blocks both');
+    site.root = root;
+    await tab.reload();
+    for (const [line, found] of [[item, 120], [other, 150]]) {
+      await tab.expectInCart(line, found); await tab.changeInCart(line, 'shop.decrease').click(); await tab.expectInCart(line, 100);
+    }
+    const email = await tab.openCheckout(); await tab.submit().click(); await tab.expectPlaced();
+    assert.deepEqual((await ordersOf(email)).map(order => order.items.map(line => line.qty)), [[100, 100]]);
   }, replaced);
 
   scenario('upgrade-rollback', 'FAV-02', 'The previous release still reads what the new one saved', async ({ tab }) => {

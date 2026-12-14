@@ -75,10 +75,10 @@ export class Tab {
     return until(async () => (await this.saved()).map(item => item.productId), sameSet(products.map(product => product.id)), message);
   }
   /** Writes records the way an earlier release left them, before the shop's own code runs. */
-  async seed(items) {
+  async seed(items, key = FAVORITES_KEY) {
     await this.page.route('**/seed', route => route.fulfill({ contentType: 'text/html', body: '<title>seed</title>' }));
     await this.page.goto(`${siteOrigin}/seed`);
-    await this.page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [FAVORITES_KEY, items]);
+    await this.page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [key, items]);
     await this.page.unroute('**/seed');
   }
 
@@ -134,6 +134,27 @@ export class Tab {
     const label = this.t(wished ? 'shop.savedToFavorites' : 'shop.addToFavorites');
     return until(() => this.productHeart().innerText().then(text => text.trim()), value => value === label, `The product button must read "${label}"`);
   }
+
+  color(name) { return this.page.getByRole('button', { name: new RegExp(`^${name}`) }); }
+  async chooseQuantity(quantity) {
+    const shown = this.page.locator('[class*="quantityValue"]');
+    await shown.waitFor();
+    for (let left = quantity - Number(await shown.innerText()); left !== 0; left -= Math.sign(left)) {
+      await this.button(left > 0 ? 'shop.increaseQuantity' : 'shop.decreaseQuantity').click();
+    }
+    assert.equal(await shown.innerText(), String(quantity));
+  }
+  async addToCart() {
+    await this.page.getByRole('button', { name: this.t('shop.addToCart') }).first().click();
+    await this.page.getByRole('button', { name: this.t('shop.addedToCart') }).waitFor();
+  }
+
+  // Cart
+  cartRow(product) { return this.page.locator('[class*="CartPage_cartItem__"]').filter({ has: this.page.locator(`a[href*="/product/${product.slug}"]`) }); }
+  expectInCart(product, quantity) {
+    return until(() => this.cartRow(product).locator('[class*="qtyValue"]').allInnerTexts(), same([String(quantity)]), `The cart must show ${quantity} of ${product.slug}`);
+  }
+  changeInCart(product, key) { return this.cartRow(product).getByRole('button', { name: this.t(key), exact: true }); }
 
   // Favourites page
   async openFavorites() { await this.goto('/favorites/'); }
@@ -196,14 +217,18 @@ export class Tab {
     await until(() => this.storage(CART_KEY), value => value?.[0]?.quantity === quantity, 'The cart must hold the product');
   }
   delivery(key) { return this.page.getByRole('radio', { name: this.t(key) }); }
+  payment(key) { return this.page.getByRole('radio', { name: this.t(key) }); }
+  nameField() { return this.page.getByPlaceholder(this.t('shop.forExampleMykhailoPetrenko')); }
+  emailField() { return this.page.getByPlaceholder('name@example.com'); }
+  phoneField() { return this.page.getByPlaceholder('+380 00 000 00 00'); }
   /** Fills the form and returns the buyer's address, unique for each order. */
   async openCheckout() {
     const buyer = `buyer-${randomUUID().slice(0, 8)}@stand.test`;
     await this.goto('/checkout/');
     await this.delivery('shop.pickup').check();
-    await this.page.getByPlaceholder(this.t('shop.forExampleMykhailoPetrenko')).fill('Тестовий Покупець');
-    await this.page.getByPlaceholder('name@example.com').fill(buyer);
-    await this.page.getByPlaceholder('+380 00 000 00 00').fill('+380501112233');
+    await this.nameField().fill('Тестовий Покупець');
+    await this.emailField().fill(buyer);
+    await this.phoneField().fill('+380501112233');
     await this.page.getByPlaceholder(this.t('shop.kyiv')).fill('Київ');
     await this.page.getByPlaceholder(this.t('shop.forExampleArrangeWithTheStore')).fill('Узгодити з менеджером');
     await this.expectPriced();
